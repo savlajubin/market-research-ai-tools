@@ -1,0 +1,12 @@
+{
+  "max_position_size_pct": 10.0,
+  "max_sector_concentration_pct": 30.0,
+  "max_drawdown_threshold": 0.30,
+  "volatility_threshold": 0.25,
+  "min_moat_score": 6,
+  "risk_tolerance": 0.02,
+  "position_sizing_method": "fixed_fractional",
+  "vix_correlation_threshold": 0.7,
+  "high_execution_cost_threshold_pct": 1.0,
+  "fx_opportunity_threshold_pct": 2.0
+}

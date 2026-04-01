@@ -1,0 +1,18 @@
+{
+  "newsapi": {
+    "api_key": "YOUR_NEWSAPI_KEY_HERE",
+    "url": "https://newsapi.org/v2/everything",
+    "note": "Get free API key from https://newsapi.org/"
+  },
+  "alpha_vantage": {
+    "api_key": "YOUR_ALPHA_VANTAGE_KEY_HERE",
+    "url": "https://www.alphavantage.co/query",
+    "note": "Get free API key from https://www.alphavantage.co/support/#api-key"
+  },
+  "finnhub": {
+    "api_key": "YOUR_FINNHUB_KEY_HERE",
+    "url": "https://finnhub.io/api/v1",
+    "note": "Get free API key from https://finnhub.io/"
+  },
+  "note": "Copy this file to api_keys.json and add your actual API keys. Never commit api_keys.json to git!"
+}

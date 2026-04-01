@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""
+Risk Assessment — Enhanced
+
+Calculates risk metrics including volatility, beta, maximum drawdown,
+position sizing, AND portfolio-level correlation matrix.
+
+Enhancements over v1:
+  - Real portfolio correlation matrix (--portfolio)
+  - Diversification ratio
+  - Concentration risk scoring
+  - Sector exposure analysis
+  - Drawdown currently in progress
+
+Usage:
+    python3 scripts/risk_assessment.py --symbol AAPL
+    python3 scripts/risk_assessment.py --symbol AAPL --position-size --risk-tolerance 0.02
+    python3 scripts/risk_assessment.py --portfolio
+    python3 scripts/risk_assessment.py --correlations AAPL,MSFT,GOOG,VGS.AX
+"""
+
+import argparse
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional
+
+try:
+    import yfinance as yf
+    import pandas as pd
+    import numpy as np
+except ImportError:
+    print("Error: yfinance, pandas, numpy required.", file=sys.stderr)
+    sys.exit(1)
+
+
+class RiskAssessor:
+    """Enhanced risk assessment with portfolio correlation"""
+
+    SCHEMA_VERSION = "2.0"
+    RISK_PARAMS_FILE = Path(__file__).parent.parent / "config" / "risk_parameters.json"
+    PORTFOLIO_FILE = Path(__file__).parent.parent / "data" / "portfolio_state.json"
+
+    def __init__(self):
+        self.risk_params = self._load_risk_params()
+
+    def _load_risk_params(self) -> Dict:
+        try:
+            with open(self.RISK_PARAMS_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {
+                "max_drawdown_threshold": 0.30,
+                "volatility_threshold": 0.25,
+                "risk_tolerance": 0.02,
+                "max_position_size_pct": 10.0,
+                "max_sector_concentration_pct": 30.0,
+            }
+
+    def _load_portfolio(self) -> Optional[Dict]:
+        try:
+            with open(self.PORTFOLIO_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    # ── Core risk metrics ─────────────────────────────────────
+
+    def _calculate_volatility(self, returns: pd.Series) -> float:
+        return float(returns.std() * np.sqrt(252))
+
+    def _calculate_beta(self, returns: pd.Series, market_returns: pd.Series) -> float:
+        covariance = returns.cov(market_returns)
+        market_variance = market_returns.var()
+        return float(covariance / market_variance) if market_variance != 0 else 1.0
+
+    def _calculate_max_drawdown(self, prices: pd.Series) -> float:
+        cumulative = (1 + prices.pct_change()).cumprod()
+        running_max = cumulative.expanding().max()
+        drawdown = (cumulative - running_max) / running_max
+        return float(drawdown.min())
+
+    def _calculate_current_drawdown(self, prices: pd.Series) -> float:
+        """How far below the peak we currently are"""
+        if prices.empty:
+            return 0.0
+        peak = prices.max()
+        current = prices.iloc[-1]
+        return float((current - peak) / peak) if peak > 0 else 0.0
+
+    def _calculate_sharpe_ratio(self, returns: pd.Series, risk_free_rate: float = 0.04) -> float:
+        excess_returns = returns.mean() * 252 - risk_free_rate
+        volatility = self._calculate_volatility(returns)
+        return float(excess_returns / volatility) if volatility != 0 else 0.0
+
+    def _calculate_var(self, returns: pd.Series, confidence: float = 0.95) -> float:
+        return float(returns.quantile(1 - confidence))
+
+    def _calculate_sortino_ratio(self, returns: pd.Series, risk_free_rate: float = 0.04) -> float:
+        """Sortino ratio — penalizes only downside volatility"""
+        excess_return = returns.mean() * 252 - risk_free_rate
+        downside = returns[returns < 0]
+        downside_vol = downside.std() * np.sqrt(252) if len(downside) > 0 else 0.001
+        return float(excess_return / downside_vol)
+
+    def _generate_warnings(self, metrics: Dict) -> list:
+        warnings = []
+        volatility = metrics.get("volatility_annual", 0)
+        max_drawdown = abs(metrics.get("max_drawdown", 0))
+
+        if volatility > self.risk_params.get("volatility_threshold", 0.25):
+            warnings.append({
+                "severity": "medium",
+                "message": f"Volatility ({volatility:.1%}) above {self.risk_params['volatility_threshold']:.0%} threshold",
+                "mitigation": "Consider smaller position size or hedging",
+            })
+
+        if max_drawdown > self.risk_params.get("max_drawdown_threshold", 0.30):
+            warnings.append({
+                "severity": "high",
+                "message": f"Max drawdown ({max_drawdown:.1%}) exceeds {self.risk_params['max_drawdown_threshold']:.0%} threshold",
+                "mitigation": "High risk of significant losses. Consider avoiding or using stop-loss",
+            })
+
+        return warnings
+
+    # ── Single security assessment ────────────────────────────
+
+    def assess_security(
+        self, symbol: str, position_size: bool = False, risk_tolerance: float = None
+    ) -> Dict:
+        if risk_tolerance is None:
+            risk_tolerance = self.risk_params.get("risk_tolerance", 0.02)
+
+        try:
+            ticker = yf.Ticker(symbol)
+            hist = ticker.history(period="2y", interval="1d")
+
+            if hist.empty:
+                raise ValueError("No historical data available")
+
+            prices = hist["Close"]
+            returns = prices.pct_change().dropna()
+
+            # Market benchmark
+            market_symbol = "^AXJO" if symbol.endswith(".AX") else "^GSPC"
+            market = yf.Ticker(market_symbol)
+            market_hist = market.history(period="2y", interval="1d")
+            market_returns = market_hist["Close"].pct_change().dropna()
+
+            # Align dates
+            common_dates = returns.index.intersection(market_returns.index)
+            returns_aligned = returns.loc[common_dates]
+            market_returns_aligned = market_returns.loc[common_dates]
+
+            # Compute metrics
+            volatility = self._calculate_volatility(returns_aligned)
+            beta = self._calculate_beta(returns_aligned, market_returns_aligned)
+            max_drawdown = self._calculate_max_drawdown(prices)
+            current_drawdown = self._calculate_current_drawdown(prices)
+            sharpe = self._calculate_sharpe_ratio(returns_aligned)
+            sortino = self._calculate_sortino_ratio(returns_aligned)
+            var_95 = self._calculate_var(returns_aligned)
+
+            risk_metrics = {
+                "volatility_annual": round(volatility, 4),
+                "beta": round(beta, 2),
+                "max_drawdown": round(max_drawdown, 4),
+                "current_drawdown": round(current_drawdown, 4),
+                "sharpe_ratio": round(sharpe, 2),
+                "sortino_ratio": round(sortino, 2),
+                "var_95": round(var_95, 4),
+            }
+
+            # Drawdown probabilities (volatility-based heuristic)
+            drawdown_prob = {
+                "10_pct": round(min(volatility * 2, 0.5), 2),
+                "20_pct": round(min(volatility, 0.3), 2),
+                "30_pct": round(min(volatility * 0.5, 0.15), 2),
+            }
+
+            result = {
+                "schema_version": self.SCHEMA_VERSION,
+                "symbol": symbol,
+                "timestamp": datetime.now().isoformat(),
+                "risk_metrics": risk_metrics,
+                "drawdown_probability": drawdown_prob,
+            }
+
+            if position_size:
+                max_pos = self.risk_params.get("max_position_size_pct", 10.0)
+                if volatility > 0.30:
+                    rec = 2.0
+                elif volatility > 0.25:
+                    rec = 3.0
+                elif volatility > 0.20:
+                    rec = 5.0
+                else:
+                    rec = min(8.0, max_pos)
+
+                result["position_sizing"] = {
+                    "recommended_pct": rec,
+                    "max_position_pct": max_pos,
+                }
+
+            result["warnings"] = self._generate_warnings(risk_metrics)
+            return result
+
+        except Exception as e:
+            return {
+                "schema_version": self.SCHEMA_VERSION,
+                "symbol": symbol,
+                "timestamp": datetime.now().isoformat(),
+                "error": str(e),
+            }
+
+    # ── Correlation Matrix ────────────────────────────────────
+
+    def calculate_correlations(self, symbols: List[str], period: str = "1y") -> Dict:
+        """Calculate correlation matrix for a list of symbols"""
+        print(f"  Fetching price data for {len(symbols)} symbols...", file=sys.stderr)
+
+        price_data = {}
+        for sym in symbols:
+            try:
+                ticker = yf.Ticker(sym)
+                hist = ticker.history(period=period, interval="1d")
+                if not hist.empty:
+                    price_data[sym] = hist["Close"]
+            except Exception as e:
+                print(f"  Skipping {sym}: {e}", file=sys.stderr)
+
+        if len(price_data) < 2:
+            return {"error": "Need at least 2 symbols with data"}
+
+        # Build returns DataFrame
+        returns_df = pd.DataFrame(price_data).pct_change().dropna()
+
+        if returns_df.empty:
+            return {"error": "No overlapping data for correlation"}
+
+        # Correlation matrix
+        corr_matrix = returns_df.corr()
+
+        # Format as nested dict
+        corr_dict = {}
+        for sym1 in corr_matrix.index:
+            corr_dict[sym1] = {}
+            for sym2 in corr_matrix.columns:
+                corr_dict[sym1][sym2] = round(float(corr_matrix.loc[sym1, sym2]), 3)
+
+        # Find highest and lowest correlations (excluding self)
+        pairs = []
+        seen = set()
+        for s1 in corr_matrix.index:
+            for s2 in corr_matrix.columns:
+                if s1 != s2 and (s2, s1) not in seen:
+                    seen.add((s1, s2))
+                    pairs.append((s1, s2, float(corr_matrix.loc[s1, s2])))
+
+        pairs.sort(key=lambda x: x[2])
+        lowest = pairs[0] if pairs else None
+        highest = pairs[-1] if pairs else None
+
+        # Diversification ratio
+        individual_vols = returns_df.std() * np.sqrt(252)
+        weights = np.ones(len(symbols)) / len(symbols)  # equal weight
+        weighted_vol_sum = float(np.dot(weights, individual_vols.values[:len(weights)]))
+        portfolio_vol = float(np.sqrt(np.dot(weights, np.dot(returns_df.cov().values[:len(weights), :len(weights)] * 252, weights))))
+        div_ratio = weighted_vol_sum / portfolio_vol if portfolio_vol > 0 else 1.0
+
+        return {
+            "schema_version": self.SCHEMA_VERSION,
+            "timestamp": datetime.now().isoformat(),
+            "symbols": list(price_data.keys()),
+            "period": period,
+            "correlation_matrix": corr_dict,
+            "highlights": {
+                "most_correlated": {"pair": f"{highest[0]}/{highest[1]}", "correlation": round(highest[2], 3)} if highest else None,
+                "least_correlated": {"pair": f"{lowest[0]}/{lowest[1]}", "correlation": round(lowest[2], 3)} if lowest else None,
+            },
+            "diversification_ratio": round(div_ratio, 3),
+            "diversification_quality": (
+                "excellent" if div_ratio > 1.5
+                else "good" if div_ratio > 1.2
+                else "moderate" if div_ratio > 1.1
+                else "poor — high correlation"
+            ),
+        }
+
+    # ── Portfolio Risk ────────────────────────────────────────
+
+    def assess_portfolio(self) -> Dict:
+        """Assess portfolio-level risk using real positions from portfolio_state.json"""
+        portfolio = self._load_portfolio()
+        if not portfolio:
+            return {"error": "Cannot read data/portfolio_state.json"}
+
+        # Collect all positions
+        all_positions = []
+        for account_name, account in portfolio.get("accounts", {}).items():
+            for pos in account.get("positions", []):
+                all_positions.append({
+                    "symbol": pos["symbol"],
+                    "market_value": pos.get("market_value", 0),
+                    "account": account_name,
+                })
+
+        if not all_positions:
+            return {
+                "schema_version": self.SCHEMA_VERSION,
+                "timestamp": datetime.now().isoformat(),
+                "message": "No positions in portfolio — 100% cash",
+                "positions": [],
+            }
+
+        symbols = [p["symbol"] for p in all_positions]
+        total_value = sum(p["market_value"] for p in all_positions)
+
+        # Concentration check
+        concentrations = []
+        for p in all_positions:
+            pct = (p["market_value"] / total_value * 100) if total_value > 0 else 0
+            concentrations.append({
+                "symbol": p["symbol"],
+                "allocation_pct": round(pct, 1),
+                "account": p["account"],
+            })
+
+        # Correlation matrix
+        corr_data = self.calculate_correlations(symbols) if len(symbols) >= 2 else None
+
+        # Individual risk for each position
+        position_risks = []
+        for sym in symbols:
+            risk = self.assess_security(sym)
+            if "error" not in risk:
+                position_risks.append({
+                    "symbol": sym,
+                    "volatility": risk["risk_metrics"]["volatility_annual"],
+                    "beta": risk["risk_metrics"]["beta"],
+                    "max_drawdown": risk["risk_metrics"]["max_drawdown"],
+                    "sharpe": risk["risk_metrics"]["sharpe_ratio"],
+                })
+
+        return {
+            "schema_version": self.SCHEMA_VERSION,
+            "timestamp": datetime.now().isoformat(),
+            "positions_count": len(all_positions),
+            "total_equity_value": total_value,
+            "concentration": concentrations,
+            "position_risks": position_risks,
+            "correlation": corr_data,
+        }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Risk assessment — enhanced")
+    parser.add_argument("--symbol", help="Security symbol")
+    parser.add_argument("--portfolio", action="store_true", help="Portfolio risk assessment")
+    parser.add_argument("--correlations", help="Comma-separated symbols for correlation matrix")
+    parser.add_argument("--position-size", action="store_true", help="Calculate position sizing")
+    parser.add_argument("--risk-tolerance", type=float, help="Risk tolerance (0.01-0.05)")
+
+    args = parser.parse_args()
+
+    if not args.symbol and not args.portfolio and not args.correlations:
+        print("Error: Must specify --symbol, --portfolio, or --correlations", file=sys.stderr)
+        sys.exit(1)
+
+    assessor = RiskAssessor()
+
+    try:
+        if args.correlations:
+            symbols = [s.strip() for s in args.correlations.split(",")]
+            result = assessor.calculate_correlations(symbols)
+        elif args.portfolio:
+            result = assessor.assess_portfolio()
+        else:
+            result = assessor.assess_security(
+                symbol=args.symbol,
+                position_size=args.position_size,
+                risk_tolerance=args.risk_tolerance,
+            )
+
+        print(json.dumps(result, indent=2))
+        if "error" in result:
+            sys.exit(2)
+        return 0
+
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(4)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

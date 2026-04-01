@@ -1,0 +1,16 @@
+{
+  "betashares": {
+    "etf_brokerage": 0.00,
+    "stock_brokerage": 9.90,
+    "fx_spread": 0.0000,
+    "min_brokerage": 0.00,
+    "notes": "Zero brokerage on ALL ASX-listed ETFs and ASX 300 constituent shares (450+ shares). $9.90 flat fee on other ASX stocks. Source: https://www.betashares.com.au/direct/ (verified 2026-03-10)"
+  },
+  "interactive_brokers": {
+    "us_stock_per_share": 0.005,
+    "us_stock_min": 1.00,
+    "us_stock_max_pct": 0.01,
+    "fx_spread": 0.0002,
+    "notes": "Tiered pricing: $0.005 per share, $1.00 minimum, max 1% of trade value. FX spread ~0.02%"
+  }
+}
