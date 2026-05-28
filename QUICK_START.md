@@ -45,10 +45,11 @@ python3 scripts/risk_assessment.py --symbol AAPL
 python3 scripts/risk_assessment.py --symbol AAPL --position-size --risk-tolerance 0.02
 ```
 
-5. **Optimize execution**
-```bash
-python3 scripts/broker_selector.py --symbol AAPL --quantity 50 --action buy --compare
-```
+5. **Optimize execution** — Routing is automatic via `scripts/market_registry.py`:
+   - ASX symbols (`.AX`) → Betashares (AUD)
+   - US symbols → Interactive Brokers (USD)
+   - NSE/BSE symbols (`.NS` / `.BO`) → Zerodha (INR)
+   Verify charges on the broker's platform before executing.
 
 6. **Document recommendation**
 ```bash
@@ -69,20 +70,25 @@ python3 scripts/research_manager.py --create \
 python3 scripts/portfolio_manager.py --action read
 ```
 
-2. **Check FX rates**
+2. **Spot-check FX rates** (only needed if moving cash between accounts — trades stay in their account's native currency)
 ```bash
-python3 scripts/fx_optimizer.py --pair AUD/USD --analyze
+python3 scripts/market_data.py --fx AUD/USD
+python3 scripts/market_data.py --fx AUD/INR
 ```
 
-3. **Compare ASX vs US options**
+3. **Compare ASX, US, and India options**
 ```bash
 # ASX ETF option (e.g., VAS.AX)
 python3 scripts/market_data.py --symbol VAS.AX
-python3 scripts/broker_selector.py --symbol VAS.AX --quantity 11 --action buy
+python3 scripts/fundamental_analysis.py --symbol VAS.AX
 
 # US ETF option (e.g., VOO)
 python3 scripts/market_data.py --symbol VOO
-python3 scripts/broker_selector.py --symbol VOO --quantity 1 --action buy
+python3 scripts/fundamental_analysis.py --symbol VOO
+
+# India ETF option (e.g., NIFTYBEES.NS)
+python3 scripts/market_data.py --symbol NIFTYBEES.NS
+python3 scripts/fundamental_analysis.py --symbol NIFTYBEES.NS
 ```
 
 4. **Recommend option with**:
@@ -129,14 +135,14 @@ python3 scripts/risk_assessment.py --symbol AAPL
 - [ ] Volatility < 25% (configurable)
 - [ ] Position size < 10% of portfolio
 - [ ] Sector concentration < 30%
-- [ ] Execution cost < 1% of trade value
+- [ ] Total execution cost (including FX) is reasonable for the trade size
 
 ### ⚠️ Risk Warnings Required When:
 - Volatility > 25%
 - Max drawdown > 30%
 - High-impact event < 48 hours
 - Geopolitical risk identified
-- Execution cost > 1%
+- Trade involves cross-currency conversion (factor in FX spread)
 
 ### 🚫 Automatic Rejection When:
 - Moat score < minimum threshold
@@ -152,7 +158,7 @@ python3 scripts/risk_assessment.py --symbol AAPL
 ## Macro Environment
 - Monetary Policy: [Status]
 - Key Events: [Upcoming events]
-- FX Rate: [AUD/USD status]
+- FX Rate: [AUD/USD, AUD/INR if relevant]
 
 ## Analysis
 ### Technical
@@ -177,9 +183,9 @@ python3 scripts/risk_assessment.py --symbol AAPL
 - Estimated Cost: $[AMOUNT] [CURRENCY]
 
 ## Execution Instructions
-- Broker: [Betashares/Interactive Brokers]
-- Rationale: [Why this broker]
-- Total Execution Cost: $[AMOUNT] ([X]%)
+- Broker: [Betashares (ASX) / Interactive Brokers (US) / Zerodha (India)]
+- Rationale: [Why this broker — usually market default]
+- Notes: [FX cost if cross-currency; STT/GST/stamp if India]
 
 ## Risk Warnings
 [List any warnings]
@@ -200,21 +206,19 @@ python3 scripts/risk_assessment.py --symbol AAPL
 ## Testing Scripts
 
 ```bash
-# Test logger
-python3 scripts/logger.py --level info --message "Test message"
-
-# Test portfolio manager (once implemented)
-python3 scripts/portfolio_manager.py --action read
-
-# Test market data (once implemented)
+# Test market data (no API key needed)
 python3 scripts/market_data.py --symbol AAPL
+python3 scripts/market_data.py --symbol RELIANCE.NS
+
+# Test portfolio manager
+python3 scripts/portfolio_manager.py --action read
 ```
 
 ## Remember
 
 1. **Capital Preservation First** - Don't lose money
 2. **Always Document** - Save research and log trades
-3. **Minimize Costs** - Use broker_selector.py
+3. **Be Cost-Aware** - Brokerage routing is automatic but check FX spreads + India statutory charges
 4. **Manage Risk** - Check thresholds before recommending
 5. **Be Transparent** - Explain your reasoning clearly
 

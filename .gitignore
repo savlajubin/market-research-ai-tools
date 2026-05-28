@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv
+
+# API Keys (NEVER commit these!)
+config/api_keys.json
+
+# Cache
+data/cache/
+*.cache
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs (optional - you may want to commit trade logs for audit)
+logs/system/
+
+# Testing
+.pytest_cache/
+.hypothesis/
+htmlcov/
+.coverage

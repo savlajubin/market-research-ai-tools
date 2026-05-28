@@ -34,6 +34,10 @@ except ImportError:
     print("Error: yfinance, pandas, numpy required.", file=sys.stderr)
     sys.exit(1)
 
+# Local import: market registry for benchmark resolution
+sys.path.insert(0, str(Path(__file__).parent))
+from market_registry import resolve as resolve_market  # noqa: E402
+
 
 class RiskAssessor:
     """Enhanced risk assessment with portfolio correlation"""
@@ -143,8 +147,10 @@ class RiskAssessor:
             prices = hist["Close"]
             returns = prices.pct_change().dropna()
 
-            # Market benchmark
-            market_symbol = "^AXJO" if symbol.endswith(".AX") else "^GSPC"
+            # Market benchmark — resolved via the registry so .NS/.BO
+            # symbols compare against ^NSEI/^BSESN, .AX against ^AXJO,
+            # everything else against ^GSPC.
+            market_symbol = resolve_market(symbol)["benchmark"]
             market = yf.Ticker(market_symbol)
             market_hist = market.history(period="2y", interval="1d")
             market_returns = market_hist["Close"].pct_change().dropna()

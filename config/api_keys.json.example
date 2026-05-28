@@ -1,18 +1,27 @@
 {
   "newsapi": {
     "api_key": "YOUR_NEWSAPI_KEY_HERE",
+    "account_email": null,
     "url": "https://newsapi.org/v2/everything",
     "note": "Get free API key from https://newsapi.org/"
   },
   "alpha_vantage": {
     "api_key": "YOUR_ALPHA_VANTAGE_KEY_HERE",
+    "account_email": null,
     "url": "https://www.alphavantage.co/query",
-    "note": "Get free API key from https://www.alphavantage.co/support/#api-key"
+    "note": "Get free API key from https://www.alphavantage.co/support/#api-key. US macro indicators."
   },
   "finnhub": {
     "api_key": "YOUR_FINNHUB_KEY_HERE",
+    "account_email": null,
     "url": "https://finnhub.io/api/v1",
-    "note": "Get free API key from https://finnhub.io/"
+    "note": "Get free API key from https://finnhub.io/. Earnings calendar + market news + economic calendar (US/AU/IN)."
   },
-  "note": "Copy this file to api_keys.json and add your actual API keys. Never commit api_keys.json to git!"
+  "fred": {
+    "api_key": "YOUR_FRED_KEY_HERE",
+    "account_email": null,
+    "url": "https://api.stlouisfed.org/fred",
+    "note": "Get free API key from https://fred.stlouisfed.org/docs/api/api_key.html. India + Australia macro fallback."
+  },
+  "note": "Copy this file to api_keys.json and add your actual API keys. Never commit api_keys.json to git! Set `account_email` to the email used to register each account so keys can be recovered later. Australia data is also pulled from RBA (rba.gov.au) and ABS (api.data.abs.gov.au) which need no keys. Finnhub /calendar/economic provides upcoming events for all three regions on the free tier."
 }

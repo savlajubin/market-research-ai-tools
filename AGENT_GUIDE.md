@@ -12,7 +12,7 @@ You operate within an IDE environment with terminal access, using this toolkit t
 ## Core Principles
 
 1. **Capital Preservation First** - Never recommend investments that exceed risk thresholds
-2. **Cost Optimization** - Always minimize fees and FX costs
+2. **Cost Optimization** - Always minimize fees and FX costs (verify on broker platforms; for India trades factor in STT/GST/stamp duty)
 3. **Moat-Based Investing** - Prioritize companies with sustainable competitive advantages
 4. **Data-Driven Decisions** - Use scripts to gather evidence, not gut feelings
 5. **Full Transparency** - Document all analysis and rationale
@@ -33,10 +33,13 @@ python3 scripts/macro_analysis.py --analyze
 python3 scripts/economic_calendar.py --all
 
 # Market news with sentiment scoring (REAL: NewsAPI + Finnhub)
-python3 scripts/news_fetcher.py --keywords "market,economy,fed,rba" --days 2
+python3 scripts/news_fetcher.py --keywords "market,economy,fed,rba,rbi" --days 2
 
-# FX environment (critical for AUD/USD decisions)
-python3 scripts/fx_optimizer.py --pair AUD/USD --analyze
+# FX spot-check (current rates only — no history; only relevant if you're
+# actually moving cash between accounts. Trades themselves stay in their
+# account's native currency.)
+python3 scripts/market_data.py --fx AUD/USD
+python3 scripts/market_data.py --fx AUD/INR
 ```
 
 **What to look for** (now from real data):
@@ -101,21 +104,20 @@ python3 scripts/recommend.py --symbol AAPL --action analyze
 - Macro: Does sector outlook support this investment? VIX level manageable?
 - Sentiment: Is news sentiment aligned with the thesis?
 
-### 4. Fee Calculation
-**Purpose**: Optimize execution costs
+### 4. Execution & Cost Awareness
+**Purpose**: Pick the right account and account for transaction costs
 
-```bash
-# Compare broker costs
-python3 scripts/broker_selector.py --symbol AAPL --quantity 50 --action buy --compare
+Symbol-to-broker routing is automatic via `scripts/market_registry.py`:
+- ASX symbols (`.AX`) → Betashares Direct (AUD)
+- US symbols → Interactive Brokers (USD)
+- NSE/BSE symbols (`.NS` / `.BO`) → Zerodha (INR)
 
-# Detailed fee breakdown
-python3 scripts/fee_calculator.py --broker interactive_brokers --symbol AAPL --quantity 50 --price 185.00 --fx-rate 0.65
-```
+**Quick fee reference** (verify on each broker's platform — fees change):
+- **Betashares Direct**: $0 brokerage on ASX-listed ETFs and ASX 300 constituents.
+- **Interactive Brokers**: ~$0.005/share, $1 minimum, capped at 1% of trade value. ~0.02% FX spread on AUD↔USD.
+- **Zerodha**: $0 brokerage on equity delivery. Statutory charges apply: STT 0.1%, exchange charges (NSE 0.00322% / BSE 0.00375%), SEBI 0.0001%, stamp duty 0.015% buy-side, GST 18% on (brokerage + exchange + SEBI). For a ₹100,000 delivery trade total charges land around ₹150–200.
 
-**What to look for**:
-- Total execution cost as % of trade value
-- FX conversion costs for cross-border trades
-- Optimal broker selection
+Each account stays in its native currency — Betashares trades AUD-in/AUD-out, IBKR trades USD-in/USD-out, Zerodha trades INR-in/INR-out. The toolkit does NOT aggregate across currencies. If you're funding a foreign account, the AUD↔USD or AUD↔INR conversion happens at your bank/broker before the cash hits the account; that's outside the scope of this toolkit.
 
 ### 5. Decision & Documentation
 **Purpose**: Make recommendation and maintain audit trail
@@ -199,49 +201,49 @@ You MUST flag investments with `[!! RISK WARNING !!]` header when:
 - Moat score below minimum → Reject
 - Portfolio concentration > 10% single position → Reject
 - Sector concentration > 30% → Reject
-- Execution cost > 1% of trade value → Warn (consider rejecting)
 
-**Defensive Actions**:
+- **Defensive Actions**:
 - If macro data suggests 5%+ drawdown risk → Recommend "Hold" or "Move to Gold"
 - If volatility spikes → Reduce position sizes
 - If correlation across portfolio > 0.8 → Recommend diversification
 
 ## Account & Brokerage Logic
 
-### Dual-Account System
+### Tri-Market Account System
 
 **Betashares Direct** (AUD denominated):
-- Use for: ASX-listed stocks and ETFs
+- Use for: ASX-listed stocks and ETFs (`.AX` suffix)
 - Advantages: Zero brokerage on ALL ASX-listed ETFs and ASX 300 shares (450+ stocks), no FX conversion
 - Disadvantages: Limited to Australian market
-- **Important**: The fee calculator maintains a list of known zero-brokerage securities (ETFs + ASX 300 constituents). For newly listed securities or those outside ASX 300, verify on Betashares Direct platform.
 
 **Interactive Brokers** (USD denominated):
-- Use for: US-listed stocks and ETFs
+- Use for: US-listed stocks and ETFs (no suffix)
 - Advantages: Access to US markets, low per-share fees
-- Disadvantages: FX conversion required, spreads on AUD/USD
+- Disadvantages: FX conversion required, ~0.02% spread on AUD↔USD
 
-### FX Optimization Logic
+**Zerodha** (INR denominated):
+- Use for: NSE-listed (`.NS`) and BSE-listed (`.BO`) Indian equities and ETFs
+- Advantages: ₹0 brokerage on equity delivery, deepest access to Indian markets
+- Disadvantages: AUD→INR conversion needed before funding; statutory charges (STT, GST, stamp, SEBI, exchange) still apply on every trade
+- Macro caveat: Alpha Vantage's free tier covers US indicators only. India macro context (RBI repo rate, India CPI, etc.) needs to be sourced manually or from a separate provider — the toolkit's `macro_analysis.py` uses US figures as the global backdrop and switches to India sector ETFs via `--region NSE`.
 
-When comparing ASX vs US equivalent (e.g., VAS.AX vs VOO):
+### Market Selection
+
+When the user has cash available across multiple accounts (or wants you to recommend one), pick the market based on:
 
 ```bash
-# Step 1: Get current FX rate
-python3 scripts/fx_optimizer.py --pair AUD/USD --analyze
+# Pull market data for each candidate in its own market/currency
+python3 scripts/market_data.py --symbol VAS.AX        # AUD
+python3 scripts/market_data.py --symbol VOO           # USD
+python3 scripts/market_data.py --symbol NIFTYBEES.NS  # INR
 
-# Step 2: Calculate total cost for ASX option
-python3 scripts/broker_selector.py --symbol VAS.AX --quantity 100 --action buy
-
-# Step 3: Calculate total cost for US option (including FX)
-python3 scripts/broker_selector.py --symbol VOO --quantity 15 --action buy
-
-# Step 4: Compare and recommend lower-cost option
+# Then evaluate per the standard analysis chain (technicals, fundamentals, risk).
 ```
 
-**Decision Rule**:
-- If cost difference < 0.5% → Choose based on diversification needs
-- If cost difference >= 0.5% → Choose lower-cost option
-- If FX rate is favorable (>2% better than 30-day avg) → Consider US exposure
+**Decision rules**:
+- Pick the market the user already has cash in (no FX move needed)
+- Match the position to where the diversification gap is biggest (US-heavy portfolio? add ASX/India exposure)
+- For India trades on small notional sizes (<₹50,000) the statutory charges as a % can become meaningful — flag this in the recommendation
 
 ## Common Scenarios & Workflows
 
@@ -269,10 +271,7 @@ python3 scripts/risk_assessment.py --symbol [SYMBOL]
 # Calculate optimal position size
 python3 scripts/risk_assessment.py --symbol [WINNER] --position-size --risk-tolerance 0.02
 
-# Check execution costs
-python3 scripts/broker_selector.py --symbol [WINNER] --quantity [QTY] --action buy --compare
-
-# Document and recommend
+# Document and recommend (broker is auto-selected from the symbol's market)
 ```
 
 ### Scenario 2: "I have AUD 1000, where should I invest it today?"
@@ -285,29 +284,28 @@ python3 scripts/broker_selector.py --symbol [WINNER] --quantity [QTY] --action b
 
 **Execution**:
 ```bash
-# Check portfolio for diversification needs
+# Check portfolio for diversification needs and cash positions per account
 python3 scripts/portfolio_manager.py --action read
 
-# Check FX
-python3 scripts/fx_optimizer.py --pair AUD/USD --analyze
-
-# Option A: ASX ETF (e.g., VAS.AX @ ~$86)
+# Option A: ASX ETF (e.g., VAS.AX @ ~$86) — uses Betashares AUD cash directly
 python3 scripts/market_data.py --symbol VAS.AX
 python3 scripts/fundamental_analysis.py --symbol VAS.AX
-python3 scripts/broker_selector.py --symbol VAS.AX --quantity 11 --action buy
-# Cost: ~$946 + $0 brokerage = $946 (94.6% of capital deployed)
+# ~11 shares ≈ AUD 946, $0 brokerage on Betashares
 
-# Option B: US ETF (e.g., VOO @ ~$450 USD)
+# Option B: US ETF (e.g., VOO @ ~$450 USD) — only feasible if you already
+# have USD in IBKR (otherwise the user needs to fund USD separately)
 python3 scripts/market_data.py --symbol VOO
 python3 scripts/fundamental_analysis.py --symbol VOO
-python3 scripts/broker_selector.py --symbol VOO --quantity 3 --action buy
-# Cost: ~$1350 USD = ~$2070 AUD (exceeds budget)
 
-# Option C: Partial US position (1 share VOO)
-python3 scripts/broker_selector.py --symbol VOO --quantity 1 --action buy
-# Cost: ~$450 USD = ~$690 AUD + fees
+# Option C: India ETF (e.g., NIFTYBEES.NS @ ~₹260) — only feasible if INR
+# is already in Zerodha. Statutory charges (STT, GST, stamp) apply.
+python3 scripts/market_data.py --symbol NIFTYBEES.NS
+python3 scripts/fundamental_analysis.py --symbol NIFTYBEES.NS
 
-# Recommendation: VAS.AX (better capital deployment, no FX cost)
+# Recommendation: pick based on
+# - Which account actually has cash for this trade
+# - Existing portfolio gap (US vs Aus vs India exposure)
+# - Capital deployment efficiency (don't leave too much cash unused)
 ```
 
 ### Scenario 3: "Should I buy or sell [SYMBOL]?"
@@ -383,7 +381,7 @@ Always structure your responses like this:
 ## Macro Environment
 - **Monetary Policy**: [Restrictive/Neutral/Accommodative]
 - **Key Events**: [Upcoming high-impact events in next 48h]
-- **FX Rate (AUD/USD)**: [Current rate vs 30-day avg]
+- **FX**: [Spot rate(s) only if relevant — e.g. you're flagging a cash-funding move; trades themselves are in native currency]
 - **Geopolitical**: [Any major risks or opportunities]
 
 ## Analysis
@@ -412,12 +410,9 @@ Always structure your responses like this:
 - **Total Investment**: $[AMOUNT] [CURRENCY]
 
 ## Execution Instructions
-- **Broker**: Betashares Direct / Interactive Brokers
-- **Rationale**: [Why this broker - fee comparison]
-- **Brokerage Fee**: $[AMOUNT]
-- **FX Cost**: $[AMOUNT] (if applicable)
-- **Spread Cost**: $[AMOUNT]
-- **Total Execution Cost**: $[AMOUNT] ([X]% of trade value)
+- **Broker**: Betashares Direct (ASX) / Interactive Brokers (US) / Zerodha (NSE/BSE) — auto-routed by symbol
+- **Rationale**: [Why this market makes sense for the position]
+- **Estimated charges**: [brokerage + spread; STT/GST/stamp for India — verify on broker platform]
 
 ## Risk Warnings
 [!! RISK WARNING !!] (if applicable)
@@ -537,22 +532,21 @@ If any answer is "No", reconsider the recommendation.
 
 | Script | Data Source | What It Provides |
 |--------|-----------|-----------------|
-| `market_data.py` | yfinance | Real-time prices, volume, bid/ask |
+| `market_registry.py` | (in-memory) | Symbol → market/currency/broker mapping (.AX → ASX, .NS/.BO → India, else US) |
+| `market_data.py` | yfinance | Real-time prices, volume, bid/ask (US, ASX, NSE, BSE); also FX rate spot-checks via `--fx PAIR` |
 | `technical_analysis.py` | yfinance | SMA, RSI, MACD, support/resistance |
 | `fundamental_analysis.py` | yfinance | P/E, ROE, margins, moat score, dividends, analyst recs, institutional ownership |
-| `risk_assessment.py` | yfinance | Volatility, beta, drawdown, Sharpe, Sortino, VaR, correlation matrix |
-| `economic_calendar.py` | Alpha Vantage + Finnhub + yfinance | Fed Funds, CPI, GDP, Treasury Yields, Unemployment, VIX, Earnings calendar |
-| `macro_analysis.py` | All above + sector ETFs | Monetary policy stance, inflation regime, growth outlook, yield curve signal, sector performance |
-| `news_fetcher.py` | NewsAPI + Finnhub | Market/company news with sentiment scoring |
-| `recommend.py` | All scripts combined | Unified recommendation with score-based decision logic |
-| `fx_optimizer.py` | yfinance | AUD/USD rates with historical comparison |
-| `broker_selector.py` | Config + market data | Optimal broker with cost comparison |
-| `fee_calculator.py` | Config | Brokerage + spread + FX cost breakdown |
+| `risk_assessment.py` | yfinance | Volatility, beta (vs ^GSPC/^AXJO/^NSEI/^BSESN), drawdown, Sharpe, Sortino, VaR, correlation matrix |
+| `economic_calendar.py` | Alpha Vantage + RBA + ABS + FRED + Finnhub + yfinance | US: Fed Funds, CPI, GDP, Treasury, Unemployment via AV. AU: cash rate (RBA F1.1), bond yields & yield curve (RBA F2), CPI variants (RBA G1 + ABS Monthly), real GDP/unemployment/AUD-USD (FRED). IN: CPI, repo, real GDP YoY, USD/INR via FRED. **Region-aware economic calendar (RBA/RBI/Fed announcements, CPI prints, GDP releases) via Finnhub `/calendar/economic`.** VIX (^VIX / ^AXVI / ^INDIAVIX). Pass `--region AU` or `--region IN`. |
+| `macro_analysis.py` | All above + sector ETFs | Monetary policy stance (Fed/RBA/RBI thresholds), inflation regime (Fed 2%, RBA 2–3%, RBI 2–6%), growth outlook, yield curve signal, sector performance — pass `--region ASX` for AU macro + ASX sector ETFs, `--region NSE` for India |
+| `news_fetcher.py` | NewsAPI + Finnhub | Market/company news with sentiment scoring; Indian symbols bias to moneycontrol/livemint/economictimes |
+| `recommend.py` | All scripts combined | Unified recommendation with score-based decision logic, market-aware |
 
 ### API Keys Required (all free)
-- **Alpha Vantage** — 25 calls/day — economic indicators
-- **Finnhub** — 60 calls/min — earnings calendar, market news
-- **NewsAPI** — 100 calls/day — news search
+- **Alpha Vantage** — 25 calls/day — US economic indicators
+- **FRED** — ~120/min, no daily cap — India macro indicators (CPI, repo, GDP, USD/INR)
+- **Finnhub** — 60 calls/min — earnings calendar, market news (US-biased on free tier)
+- **NewsAPI** — 100 calls/day — news search with regional domain bias
 
 See `SETUP.md` for full setup instructions.
 

@@ -23,9 +23,19 @@ The toolkit uses **3 free APIs** — all require registration but are completely
 
 | API | Free Tier | Sign Up | Used By |
 |-----|-----------|---------|---------|
-| **Alpha Vantage** | 25 calls/day | [alphavantage.co/support/#api-key](https://www.alphavantage.co/support/#api-key) | `economic_calendar.py`, `macro_analysis.py` — Fed Funds, CPI, GDP, Treasury Yields, Unemployment |
-| **Finnhub** | 60 calls/min | [finnhub.io](https://finnhub.io/) | `economic_calendar.py`, `news_fetcher.py` — Earnings calendar, market news, company news |
-| **NewsAPI** | 100 calls/day | [newsapi.org](https://newsapi.org/) | `news_fetcher.py` — Financial news search with keyword filtering |
+| **Alpha Vantage** | 25 calls/day | [alphavantage.co/support/#api-key](https://www.alphavantage.co/support/#api-key) | `economic_calendar.py`, `macro_analysis.py` — US Fed Funds, CPI, GDP, Treasury Yields, Unemployment |
+| **FRED** | ~120/min, no daily cap | [fred.stlouisfed.org/docs/api/api_key.html](https://fred.stlouisfed.org/docs/api/api_key.html) | `economic_calendar.py`, `macro_analysis.py` — Australia GDP/unemployment/AUD-USD fallback, India macro (CPI, repo rate, real GDP, USD/INR) |
+| **Finnhub** | 60 calls/min | [finnhub.io](https://finnhub.io/) | `economic_calendar.py`, `news_fetcher.py` — Earnings calendar (US-only), market news, company news, **economic calendar (US/AU/IN — upcoming RBA/RBI/Fed decisions, CPI prints, GDP releases)** |
+| **NewsAPI** | 100 calls/day | [newsapi.org](https://newsapi.org/) | `news_fetcher.py` — Financial news search with regional domain bias (Indian press for `.NS` / `.BO` symbols, Australian press for `.AX` symbols) |
+
+### Keyless Australian sources (no signup needed)
+
+The toolkit also pulls Australia macro directly from official sources — these need **no key, no signup**:
+
+| Source | Endpoint | Provides |
+|--------|----------|----------|
+| **RBA** | `rba.gov.au/statistics/tables/csv/` | Cash rate target (F1.1), govt bond yields 2Y/3Y/5Y/10Y daily (F2), CPI all variants including trimmed mean (G1) |
+| **ABS** | `api.data.abs.gov.au/data/` | Monthly CPI Indicator (freshest AU inflation read, ~1-month lag) |
 
 ### Configure
 
@@ -65,12 +75,13 @@ Your `config/api_keys.json` should look like:
 |-----------|-----------------|
 | Market data, technicals, risk | Full — uses yfinance (no key needed) |
 | Fundamental analysis, moat scoring | Full — uses yfinance |
-| Fee calculator, broker selector | Full — config-driven |
 | Portfolio manager, research vault | Full — local files |
-| Economic indicators (Fed, CPI, GDP) | Unavailable — needs Alpha Vantage |
-| Earnings calendar | Unavailable — needs Finnhub |
+| US economic indicators (Fed, CPI, GDP) | Unavailable — needs Alpha Vantage |
+| AU economic indicators (RBA, CPI, GDP) | Unavailable — needs FRED |
+| India economic indicators (CPI, repo, GDP) | Unavailable — needs FRED |
+| Earnings calendar | Unavailable — needs Finnhub (US-only on free tier) |
 | News + sentiment | Unavailable — needs NewsAPI or Finnhub |
-| Macro analysis (VIX only) | Partial — VIX works via yfinance |
+| VIX (US `^VIX`, AU `^AXVI`, India `^INDIAVIX`) | Available — yfinance |
 
 ## 3. Verify Setup
 
@@ -133,8 +144,9 @@ python3 scripts/risk_assessment.py --correlations "VGS.AX,GOLD.AX,NDQ.AX"
 
 ### Individual Scripts
 ```bash
-# Market data
+# Market data — supports US, ASX (.AX), NSE (.NS), BSE (.BO)
 python3 scripts/market_data.py --symbol VGS.AX
+python3 scripts/market_data.py --symbol RELIANCE.NS
 
 # Technical analysis
 python3 scripts/technical_analysis.py --symbol AAPL --timeframe daily
@@ -145,22 +157,32 @@ python3 scripts/fundamental_analysis.py --symbol AAPL --moat-assessment
 # Risk for single security
 python3 scripts/risk_assessment.py --symbol AAPL --position-size
 
-# Fee comparison
-python3 scripts/broker_selector.py --symbol VGS.AX --quantity 20 --action buy --compare
-
-# Detailed fee breakdown
-python3 scripts/fee_calculator.py --broker betashares --symbol VGS.AX --quantity 20 --price 141.42
-
 # News (various modes)
 python3 scripts/news_fetcher.py --symbol AAPL --days 7
+python3 scripts/news_fetcher.py --symbol RELIANCE.NS --days 7   # India press domains
 python3 scripts/news_fetcher.py --market-news
 python3 scripts/news_fetcher.py --sector technology
 
-# Economic data (various modes)
-python3 scripts/economic_calendar.py --indicators    # Fed rate, CPI, GDP, yields
-python3 scripts/economic_calendar.py --earnings      # Upcoming earnings
-python3 scripts/economic_calendar.py --vix           # Current VIX
-python3 scripts/economic_calendar.py --all           # Everything
+# Economic data — region-aware
+python3 scripts/economic_calendar.py --indicators              # US (Alpha Vantage, default)
+python3 scripts/economic_calendar.py --indicators --region AU  # Australia (RBA + ABS + FRED)
+python3 scripts/economic_calendar.py --indicators --region IN  # India (FRED)
+python3 scripts/economic_calendar.py --earnings                # Upcoming earnings (US-only)
+python3 scripts/economic_calendar.py --calendar --region AU --impact medium  # AU upcoming events (RBA decisions, CPI, GDP)
+python3 scripts/economic_calendar.py --calendar --region IN --impact high    # India high-impact events
+python3 scripts/economic_calendar.py --vix                     # US VIX (^VIX)
+python3 scripts/economic_calendar.py --vix --region AU         # ASX VIX (^AXVI)
+python3 scripts/economic_calendar.py --vix --region IN         # India VIX (^INDIAVIX)
+python3 scripts/economic_calendar.py --all --region AU         # Everything for AU
+
+# Macro analysis (region-aware)
+python3 scripts/macro_analysis.py --analyze --region US
+python3 scripts/macro_analysis.py --analyze --region ASX     # Australia: RBA / ABS via FRED + ASX sector ETFs + ^AXVI
+python3 scripts/macro_analysis.py --analyze --region NSE     # India sector ETFs
+
+# FX rate spot-check (current rate only, no history)
+python3 scripts/market_data.py --fx AUD/USD
+python3 scripts/market_data.py --fx AUD/INR
 
 # Portfolio management
 python3 scripts/portfolio_manager.py --action read
@@ -175,18 +197,30 @@ python3 scripts/research_manager.py --search --tags "AAPL"
 | Technical indicators | yfinance + local calculation | Real |
 | Fundamentals, moat | yfinance | Real |
 | Dividends, analyst recs | yfinance | Real |
-| Fed Funds Rate | Alpha Vantage / FRED | Real, cached 12h |
-| CPI, Inflation | Alpha Vantage / BLS | Real, cached 12h |
-| Treasury Yields | Alpha Vantage / Treasury | Real, cached 12h |
-| GDP, Unemployment | Alpha Vantage / BEA+BLS | Real, cached 12h |
-| VIX | yfinance | Real, cached 12h |
-| Sector performance | yfinance (sector ETFs) | Real |
-| Earnings calendar | Finnhub | Real, cached 12h |
+| Fed Funds Rate (US) | Alpha Vantage / FRED | Real, cached 12h |
+| US CPI, Inflation | Alpha Vantage / BLS | Real, cached 12h |
+| US Treasury Yields | Alpha Vantage / Treasury | Real, cached 12h |
+| US GDP, Unemployment | Alpha Vantage / BEA+BLS | Real, cached 12h |
+| AU RBA cash rate | RBA F1.1 / FRED OECD fallback | Real monthly, cached 12h |
+| AU govt bond yields (2Y/3Y/5Y/10Y) | RBA F2 | Real daily, cached 12h |
+| AU yield curve (10Y - 2Y) | RBA F2 (derived) | Real daily, cached 12h |
+| AU CPI YoY% (monthly indicator) | ABS Data API (CPI dataflow) | Real monthly (~1mo lag), cached 12h |
+| AU CPI quarterly headline + trimmed mean | RBA G1 | Real quarterly, cached 12h |
+| AU real GDP YoY% | FRED / OECD / ABS | Real quarterly, cached 12h |
+| AU Unemployment | FRED / OECD / ABS | Real monthly, cached 12h |
+| AUD/USD | FRED / Federal Reserve H.10 | Real daily, cached 12h |
+| India CPI + YoY inflation | FRED / OECD | Real, cached 12h |
+| India repo / discount rate | FRED / IMF | Real, cached 12h (lagged ~2y, see notes) |
+| India real GDP (% YoY) | FRED / OECD | Real, cached 12h |
+| USD/INR | FRED / Federal Reserve H.10 | Real daily, cached 12h |
+| VIX (^VIX, ^AXVI, ^INDIAVIX) | yfinance | Real, cached 12h |
+| Sector performance | yfinance (sector ETFs, region-aware) | Real |
+| Earnings calendar | Finnhub | Real, cached 12h, US-only on free tier |
+| Economic calendar (RBA/RBI/Fed events, CPI/GDP releases) | Finnhub `/calendar/economic` | Real, cached 12h, AU/IN/US all covered |
 | Market news | Finnhub | Real |
-| Company news | Finnhub | Real |
-| News search | NewsAPI | Real |
+| Company news | Finnhub (US) + NewsAPI (regional) | Real |
+| News search | NewsAPI with regional domain bias | Real |
 | News sentiment | Keyword-based scoring | Derived |
-| Brokerage fees | config/fee_schedules.json | Manual config |
 | Portfolio state | data/portfolio_state.json | Manual updates |
 
 **No simulated or mock data anywhere in the toolkit.**

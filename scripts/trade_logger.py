@@ -24,6 +24,33 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+# Local import: market registry for broker-aware currency / display
+sys.path.insert(0, str(Path(__file__).parent))
+from market_registry import market_for_broker  # noqa: E402
+
+
+# Display names for the trade log header. Keys are broker identifiers
+# from market_registry.MARKETS. Add new brokers here as they appear.
+_BROKER_DISPLAY = {
+    "betashares":          "Betashares Direct",
+    "interactive_brokers": "Interactive Brokers",
+    "zerodha":             "Zerodha",
+}
+
+
+def _broker_currency(account: str) -> str:
+    """Resolve a broker key to its native currency via the registry."""
+    market = market_for_broker(account)
+    if market:
+        return market["currency"]
+    # Fallback for unknown brokers — log entry will still be readable
+    return "USD"
+
+
+def _broker_display(account: str) -> str:
+    """Human-readable name for log entries."""
+    return _BROKER_DISPLAY.get(account, account.replace("_", " ").title())
+
 
 class TradeLogger:
     """Logs trades to monthly Markdown files"""
@@ -92,11 +119,9 @@ class TradeLogger:
         trade_value = quantity * price
         cost_pct = (execution_cost / trade_value * 100) if trade_value > 0 else 0
         
-        # Determine currency
-        currency = "AUD" if account == "betashares" else "USD"
-        
-        # Format account name
-        account_display = "Betashares Direct" if account == "betashares" else "Interactive Brokers"
+        # Determine currency + display name from the broker registry
+        currency = _broker_currency(account)
+        account_display = _broker_display(account)
         
         # Create log entry
         entry = f"\n## {now.strftime('%Y-%m-%d %H:%M:%S')} - {action.upper()} {symbol}\n\n"
@@ -189,14 +214,16 @@ class TradeLogger:
                 if symbol and entry_symbol != symbol:
                     continue
                 
-                # Extract account (simple search)
+                # Extract account by reverse-mapping the display name
+                # back to a broker key. Falls through gracefully if the
+                # log was written by an older version of the toolkit.
                 entry_account = None
                 for line in lines:
                     if '**Account**:' in line:
-                        if 'Betashares' in line:
-                            entry_account = 'betashares'
-                        elif 'Interactive Brokers' in line:
-                            entry_account = 'interactive_brokers'
+                        for broker_key, display in _BROKER_DISPLAY.items():
+                            if display in line:
+                                entry_account = broker_key
+                                break
                         break
                 
                 if account and entry_account != account:

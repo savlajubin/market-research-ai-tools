@@ -33,26 +33,19 @@ except ImportError:
     print("Error: yfinance/numpy required. pip install yfinance numpy", file=sys.stderr)
     sys.exit(1)
 
+# Local import: market registry for region-specific sector ETFs
+sys.path.insert(0, str(Path(__file__).parent))
+from market_registry import MARKETS  # noqa: E402
+
 
 class MacroAnalyzer:
     """Analyzes macro environment from real data sources"""
 
     SCHEMA_VERSION = "2.0"
 
-    # Sector ETF proxies for real performance measurement
-    SECTOR_ETFS = {
-        "technology": "XLK",
-        "financials": "XLF",
-        "utilities": "XLU",
-        "energy": "XLE",
-        "healthcare": "XLV",
-        "consumer_discretionary": "XLY",
-        "consumer_staples": "XLP",
-        "industrials": "XLI",
-        "materials": "XLB",
-        "real_estate": "XLRE",
-        "communication": "XLC",
-    }
+    # Default sector ETF proxies (US SPDRs) — used as the global macro
+    # gauge. Override per-region by passing `region` to assess() / analyze().
+    SECTOR_ETFS = MARKETS["US"]["sector_etfs"]
 
     def __init__(self):
         self.scripts_dir = Path(__file__).parent
@@ -67,45 +60,96 @@ class MacroAnalyzer:
             print(f"  economic_calendar.py error: {e}", file=sys.stderr)
             return None
 
+    # ── Region normalization ──────────────────────────────────
+
+    @staticmethod
+    def _macro_region(region: str) -> str:
+        """Map a market-registry key (US/ASX/NSE/BSE) onto the macro
+        region that economic_calendar.py serves (US/AU/IN). Each maps
+        to its own data pipeline."""
+        r = (region or "US").upper()
+        if r in ("IN", "NSE", "BSE"):
+            return "IN"
+        if r in ("AU", "ASX"):
+            return "AU"
+        return "US"
+
     # ── Monetary Policy Assessment ────────────────────────────
 
-    def _assess_monetary_policy(self, indicators: Dict) -> Dict:
-        """Derive monetary policy stance from real Fed Funds rate data"""
-        ff = indicators.get("federal_funds_rate", {})
-        rate = ff.get("value")
-        trend = ff.get("trend", "unknown")
+    def _assess_monetary_policy(self, indicators: Dict, region: str = "US") -> Dict:
+        """Derive monetary policy stance from policy-rate data.
+
+        Each region has its own central-bank rate key + neutral-rate
+        baseline — applying a single threshold scale across countries
+        gives wildly wrong reads (e.g. Indian 5% would look "neutral"
+        on US thresholds when it's actually moderately accommodative
+        for India).
+        """
+        if region == "IN":
+            rate_data = indicators.get("repo_rate", {})
+            authority = "RBI"
+            # Indian neutral rate is roughly 5–6% historically
+            thresholds = {"very_restrictive": 7.5, "restrictive": 6.5,
+                          "moderate": 5.5, "neutral": 4.5, "accommodative": 3.5}
+        elif region == "AU":
+            rate_data = indicators.get("cash_rate", {})
+            authority = "RBA"
+            # Australian neutral cash rate is roughly 3% (RBA estimate ~2.5–3.5%)
+            thresholds = {"very_restrictive": 5.0, "restrictive": 4.0,
+                          "moderate": 3.5, "neutral": 2.5, "accommodative": 1.5}
+        else:
+            rate_data = indicators.get("federal_funds_rate", {})
+            authority = "Fed"
+            # US neutral rate is roughly 2.5%
+            thresholds = {"very_restrictive": 5.0, "restrictive": 4.0,
+                          "moderate": 3.0, "neutral": 2.0, "accommodative": 1.0}
+
+        rate = rate_data.get("value")
+        trend = rate_data.get("trend", "unknown")
 
         if rate is None:
-            return {"stance": "unknown", "rate": None, "detail": "Fed Funds data unavailable"}
+            return {
+                "stance": "unknown",
+                "authority": authority,
+                "rate": None,
+                "detail": f"{authority} rate data unavailable",
+            }
 
-        # Classify stance based on actual rate level and trend
-        if rate >= 5.0:
+        if rate >= thresholds["very_restrictive"]:
             stance = "very restrictive"
-        elif rate >= 4.0:
+        elif rate >= thresholds["restrictive"]:
             stance = "restrictive"
-        elif rate >= 3.0:
+        elif rate >= thresholds["moderate"]:
             stance = "moderately restrictive" if trend != "declining" else "easing"
-        elif rate >= 2.0:
+        elif rate >= thresholds["neutral"]:
             stance = "neutral"
-        elif rate >= 1.0:
+        elif rate >= thresholds["accommodative"]:
             stance = "accommodative"
         else:
             stance = "very accommodative"
 
-        # Adjust for trend
         if trend == "declining" and "restrictive" in stance:
-            detail = f"Rate at {rate}% but declining — Fed in easing cycle"
+            detail = f"Rate at {rate}% but declining — {authority} in easing cycle"
         elif trend == "rising":
-            detail = f"Rate at {rate}% and rising — Fed tightening"
+            detail = f"Rate at {rate}% and rising — {authority} tightening"
         else:
             detail = f"Rate at {rate}%, trend: {trend}"
 
-        return {"stance": stance, "rate": rate, "trend": trend, "detail": detail}
+        return {
+            "stance": stance,
+            "authority": authority,
+            "rate": rate,
+            "trend": trend,
+            "detail": detail,
+        }
 
     # ── Inflation Assessment ──────────────────────────────────
 
-    def _assess_inflation(self, indicators: Dict) -> Dict:
-        """Derive inflation regime from real CPI and inflation data"""
+    def _assess_inflation(self, indicators: Dict, region: str = "US") -> Dict:
+        """Derive inflation regime from real CPI and inflation data.
+
+        Region-aware target bands: US Fed targets 2%, RBI targets 4% (±2%).
+        """
         cpi = indicators.get("cpi", {})
         inf = indicators.get("inflation_rate", {})
 
@@ -115,30 +159,81 @@ class MacroAnalyzer:
         if inf_value is None and cpi_trend == "unknown":
             return {"regime": "unknown", "detail": "Inflation data unavailable"}
 
-        # Classify regime
+        # Region-specific thresholds
+        if region == "IN":
+            # RBI tolerance band: 2–6%, target 4%
+            high, above, near_low, low = 7.0, 6.0, 2.0, 2.0
+            anchor = "RBI band 2–6%, target 4%"
+        elif region == "AU":
+            # RBA target band: 2–3%
+            high, above, near_low, low = 4.0, 3.0, 2.0, 2.0
+            anchor = "RBA target 2–3%"
+        else:
+            # Fed target: 2%
+            high, above, near_low, low = 5.0, 3.0, 1.5, 1.5
+            anchor = "Fed target 2%"
+
         if inf_value is not None:
-            if inf_value > 5.0:
+            if inf_value > high:
                 regime = "high inflation"
-            elif inf_value > 3.0:
+            elif inf_value > above:
                 regime = "above target"
-            elif inf_value > 1.5:
+            elif inf_value > near_low:
                 regime = "near target"
             else:
                 regime = "low inflation"
         else:
             regime = "CPI " + cpi_trend
 
-        detail = f"Inflation: {inf_value}%" if inf_value else f"CPI trend: {cpi_trend}"
-        return {"regime": regime, "trend": cpi_trend, "value": inf_value, "detail": detail}
+        detail = (
+            f"Inflation: {inf_value}% ({anchor})"
+            if inf_value is not None
+            else f"CPI trend: {cpi_trend} ({anchor})"
+        )
+        result = {
+            "regime": regime,
+            "trend": cpi_trend,
+            "value": inf_value,
+            "anchor": anchor,
+            "detail": detail,
+        }
+
+        # When RBA-specific measures are available, surface them so the
+        # agent can reason about underlying vs headline vs monthly. The
+        # monthly indicator is volatile; the trimmed mean is what RBA
+        # actually targets policy on.
+        if region == "AU":
+            extras = {}
+            tm = indicators.get("cpi_trimmed_mean", {}).get("value")
+            qh = indicators.get("cpi_quarterly", {}).get("value")
+            if tm is not None:
+                extras["trimmed_mean"] = tm
+            if qh is not None:
+                extras["quarterly_headline"] = qh
+            if extras:
+                result["extra_measures"] = extras
+                result["note"] = (
+                    "Primary value is ABS Monthly CPI Indicator (most current "
+                    "but volatile, ~50 items). RBA's policy view is anchored "
+                    "on the trimmed mean which is more stable."
+                )
+
+        return result
 
     # ── Growth Outlook ────────────────────────────────────────
 
-    def _assess_growth(self, indicators: Dict) -> Dict:
-        """Derive growth outlook from GDP and unemployment"""
+    def _assess_growth(self, indicators: Dict, region: str = "US") -> Dict:
+        """Derive growth outlook from GDP and unemployment.
+
+        Unemployment is only reliably available for the US and AU on the
+        free tier — for India the assessment falls back to GDP trend alone.
+        """
         gdp = indicators.get("real_gdp", {})
         unemp = indicators.get("unemployment_rate", {})
         unemp_val = unemp.get("value")
         gdp_trend = gdp.get("trend", "unknown")
+        gdp_unit = gdp.get("unit", "")
+        gdp_value = gdp.get("value")
 
         if unemp_val is not None:
             if unemp_val < 4.0:
@@ -166,9 +261,36 @@ class MacroAnalyzer:
         else:
             outlook = "uncertain"
 
+        # Region-aware GDP YoY% thresholds. Mature economies (US/AU) have
+        # a much lower trend rate than emerging India, so the same level
+        # signals different things.
+        if gdp_unit == "% YoY" and gdp_value is not None:
+            if region == "IN":
+                # India trend ~6-7%, anything below 3% is slowing
+                if gdp_value > 6:
+                    outlook = "strong"
+                elif gdp_value > 3:
+                    outlook = "moderate"
+                elif gdp_value > 0:
+                    outlook = "slowing"
+                else:
+                    outlook = "recessionary"
+            else:
+                # US/AU trend ~2-3%
+                if gdp_value > 3:
+                    outlook = "strong"
+                elif gdp_value > 1.5:
+                    outlook = "moderate"
+                elif gdp_value > 0:
+                    outlook = "slowing"
+                else:
+                    outlook = "recessionary"
+
         return {
             "outlook": outlook,
             "gdp_trend": gdp_trend,
+            "gdp_value": gdp_value,
+            "gdp_unit": gdp_unit,
             "unemployment": unemp_val,
             "labor_market": labor,
         }
@@ -176,31 +298,52 @@ class MacroAnalyzer:
     # ── Yield Curve Signal ────────────────────────────────────
 
     def _assess_yield_curve(self, indicators: Dict) -> Dict:
-        """Assess yield curve shape from real treasury data"""
+        """Assess yield curve shape from real bond/treasury data.
+
+        Works for any region that populates `yield_curve_spread` in
+        the indicators dict — currently US (via Alpha Vantage Treasury
+        2Y/10Y) and AU (via RBA F2 govt bonds 2Y/10Y). India has no
+        yield-curve data on the free tier so it falls through to
+        'unavailable'.
+        """
         spread_data = indicators.get("yield_curve_spread", {})
-        t10 = indicators.get("treasury_10y", {}).get("value")
-        t2 = indicators.get("treasury_2y", {}).get("value")
+        t10 = (
+            indicators.get("treasury_10y", {}).get("value")
+            or indicators.get("gov_10y", {}).get("value")
+        )
+        t2 = (
+            indicators.get("treasury_2y", {}).get("value")
+            or indicators.get("govt_bonds", {}).get("2y", {}).get("value")
+        )
         spread = spread_data.get("value")
 
         if spread is None:
-            return {"signal": "unknown", "detail": "Treasury data unavailable"}
+            return {
+                "signal": "unavailable",
+                "detail": "Yield-curve data not available for this region",
+            }
 
-        if spread < -0.5:
-            signal = "deeply inverted — strong recession signal"
-        elif spread < 0:
-            signal = "inverted — recession warning"
-        elif spread < 0.2:
-            signal = "flat — caution"
-        elif spread < 1.0:
-            signal = "normal — healthy"
-        else:
-            signal = "steep — growth expected"
+        # AU's spread_data already includes a "signal" string from rba_data;
+        # honour it when present so the AU phrasing comes through.
+        signal = spread_data.get("signal")
+        if not signal:
+            if spread < -0.5:
+                signal = "deeply inverted — strong recession signal"
+            elif spread < 0:
+                signal = "inverted — recession warning"
+            elif spread < 0.2:
+                signal = "flat — caution"
+            elif spread < 1.0:
+                signal = "normal — healthy"
+            else:
+                signal = "steep — growth expected"
 
         return {
             "spread": spread,
             "signal": signal,
-            "treasury_10y": t10,
-            "treasury_2y": t2,
+            "long_yield_10y": t10,
+            "short_yield_2y": t2,
+            "source": spread_data.get("source", "Alpha Vantage / Treasury"),
         }
 
     # ── VIX / Volatility Regime ───────────────────────────────
@@ -230,12 +373,23 @@ class MacroAnalyzer:
 
     # ── Sector Performance (Real) ─────────────────────────────
 
-    def _assess_sector_performance(self) -> Dict:
-        """Measure real sector performance from ETF returns"""
-        print("  Fetching sector ETF performance...", file=sys.stderr)
+    def _assess_sector_performance(self, region: str = "US") -> Dict:
+        """Measure real sector performance from ETF returns.
+
+        Args:
+            region: Market key from market_registry.MARKETS (US/ASX/NSE/BSE).
+                    Falls back to US sectors if the region has no
+                    sector ETFs registered.
+        """
+        market = MARKETS.get(region.upper())
+        sectors = (market or MARKETS["US"]).get("sector_etfs") or self.SECTOR_ETFS
+        if not sectors:
+            sectors = self.SECTOR_ETFS
+
+        print(f"  Fetching sector ETF performance ({region})...", file=sys.stderr)
         results = {}
 
-        for sector, etf in self.SECTOR_ETFS.items():
+        for sector, etf in sectors.items():
             try:
                 ticker = yf.Ticker(etf)
                 hist = ticker.history(period="1mo")
@@ -327,25 +481,37 @@ class MacroAnalyzer:
 
     # ── Main Analysis ─────────────────────────────────────────
 
-    def analyze(self) -> Dict:
-        """Full macro analysis using real data"""
-        print("  Running macro analysis with real data...", file=sys.stderr)
+    def analyze(self, region: str = "US") -> Dict:
+        """Full macro analysis using real data.
 
-        # Step 1: Get economic indicators
-        econ_data = self._run_econ_calendar(["--all", "--days", "7"])
+        Region routing: US/ASX → Alpha Vantage indicators (Fed, CPI, GDP).
+        IN / NSE / BSE → FRED for India CPI / repo rate / GDP. ASX has
+        no dedicated free macro provider so the US backdrop is used.
+        """
+        macro_region = self._macro_region(region)
+        print(
+            f"  Running macro analysis with real data "
+            f"(symbol-region={region}, macro-region={macro_region})...",
+            file=sys.stderr,
+        )
+
+        # Step 1: Get economic indicators for the macro region
+        econ_data = self._run_econ_calendar([
+            "--all", "--days", "7", "--region", macro_region,
+        ])
         indicators = econ_data.get("indicators", {}) if econ_data else {}
         vix_data = econ_data.get("vix") if econ_data else None
         earnings_data = econ_data.get("earnings_calendar", {}) if econ_data else {}
 
-        # Step 2: Assess each macro component
-        monetary = self._assess_monetary_policy(indicators)
-        inflation = self._assess_inflation(indicators)
-        growth = self._assess_growth(indicators)
+        # Step 2: Assess each macro component (region-aware)
+        monetary = self._assess_monetary_policy(indicators, region=macro_region)
+        inflation = self._assess_inflation(indicators, region=macro_region)
+        growth = self._assess_growth(indicators, region=macro_region)
         yield_curve = self._assess_yield_curve(indicators)
         vix_regime = self._assess_volatility_regime(vix_data)
 
-        # Step 3: Real sector performance
-        sector_performance = self._assess_sector_performance()
+        # Step 3: Real sector performance for the chosen (symbol) region
+        sector_performance = self._assess_sector_performance(region)
 
         # Step 4: Identify risks
         risks = self._identify_risks(monetary, inflation, growth, yield_curve, vix_regime)
@@ -361,10 +527,37 @@ class MacroAnalyzer:
         if monetary.get("trend") == "declining":
             regime_signals.append("rate_cutting_cycle")
 
+        # Data quality summary — explicit so consumers can detect when
+        # an indicator is missing rather than silently treating it as
+        # "neutral/unknown". For non-US regions especially, missing data
+        # must NEVER be filled in with US figures — surfacing the gaps
+        # here is the contract.
+        data_quality = {
+            "monetary_policy": "ok" if monetary.get("rate") is not None else "missing",
+            "inflation":       "ok" if inflation.get("value") is not None else "missing",
+            "growth":          "ok" if growth.get("gdp_value") is not None or growth.get("unemployment") is not None else "missing",
+            "yield_curve":     "ok" if yield_curve.get("spread") is not None else "missing",
+            "volatility":      "ok" if vix_regime.get("vix") is not None else "missing",
+        }
+        missing_signals = [k for k, v in data_quality.items() if v == "missing"]
+
+        # Pull region-specific economic calendar events too. For non-US
+        # regions this is where you find upcoming RBA decisions, RBI
+        # meetings, AU CPI prints, etc.
+        upcoming_events = econ_data.get("economic_calendar", {}) if econ_data else {}
+
         return {
             "schema_version": self.SCHEMA_VERSION,
             "timestamp": datetime.now().isoformat(),
-            "data_source": "Alpha Vantage + Finnhub + yfinance (all real)",
+            "region": region,
+            "macro_region": macro_region,
+            "data_source": (
+                "FRED + Finnhub + yfinance (India macro)" if macro_region == "IN"
+                else "RBA + ABS + FRED + Finnhub + yfinance (Australia macro)" if macro_region == "AU"
+                else "Alpha Vantage + Finnhub + yfinance (US macro)"
+            ),
+            "data_quality": data_quality,
+            "missing_signals": missing_signals,
             "macro_environment": {
                 "monetary_policy": monetary,
                 "inflation": inflation,
@@ -376,6 +569,12 @@ class MacroAnalyzer:
             "key_risks": risks,
             "regime_signals": regime_signals,
             "regime_change_detected": len(regime_signals) >= 2,
+            "upcoming_economic_events": {
+                "country": macro_region,
+                "count": upcoming_events.get("count", 0),
+                "events": upcoming_events.get("events", [])[:15],
+                "source": upcoming_events.get("source", ""),
+            },
             "upcoming_earnings": {
                 "count": earnings_data.get("count", 0),
                 "notable": earnings_data.get("events", [])[:10],
@@ -389,12 +588,18 @@ def main():
     parser.add_argument("--analyze", action="store_true", help="Full macro analysis")
     parser.add_argument("--sector-impact", action="store_true", help="Sector performance only")
     parser.add_argument("--regime-detection", action="store_true", help="Regime signals only")
+    parser.add_argument(
+        "--region",
+        default="US",
+        choices=["US", "ASX", "NSE", "BSE"],
+        help="Region for sector-ETF performance (default: US — uses XL* SPDRs)",
+    )
 
     args = parser.parse_args()
     analyzer = MacroAnalyzer()
 
     try:
-        result = analyzer.analyze()
+        result = analyzer.analyze(region=args.region)
 
         if args.sector_impact:
             print(json.dumps({"sector_performance": result["sector_performance"]}, indent=2))

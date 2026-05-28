@@ -2,18 +2,22 @@
 """
 Investment Recommendation Engine — Enhanced
 
-Comprehensive analysis combining ALL toolkit components:
+Comprehensive analysis combining:
   - Market data (yfinance)
   - Technical analysis (SMA, RSI, MACD)
   - Fundamental analysis with enhanced moat scoring
   - Risk assessment with Sortino ratio
   - Macro environment (REAL: Fed Funds, VIX, yield curve, sector performance)
   - News sentiment (REAL: NewsAPI + Finnhub)
-  - Broker cost comparison
+
+Symbol routing is market-aware: .AX → ASX (^AXJO benchmark), .NS / .BO →
+India (^NSEI / ^BSESN), everything else → US (^GSPC). See
+scripts/market_registry.py for the full mapping.
 
 Usage:
     python3 scripts/recommend.py --symbol AAPL --action analyze
     python3 scripts/recommend.py --symbol VAS.AX --amount 10000 --action recommend
+    python3 scripts/recommend.py --symbol ATGL.NS --action analyze
     python3 scripts/recommend.py --symbols "AAPL,VGS.AX,GOLD.AX" --action compare
 """
 
@@ -24,6 +28,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List
+
+# Local import: market registry to route per-symbol macro region
+sys.path.insert(0, str(Path(__file__).parent))
+from market_registry import resolve as resolve_market, MARKETS  # noqa: E402
 
 
 class RecommendationEngine:
@@ -49,6 +57,15 @@ class RecommendationEngine:
         """Comprehensive analysis of a symbol including macro and sentiment"""
         print(f"  Analyzing {symbol}...", file=sys.stderr)
 
+        # Resolve symbol → market region for macro / default broker info
+        market_info = resolve_market(symbol)
+        region = next(
+            (k for k, v in MARKETS.items() if v is market_info),
+            "US",
+        )
+        default_broker = market_info["default_broker"]
+        local_currency = market_info["currency"]
+
         # 1. Market data
         print("  [1/6] Market data...", file=sys.stderr)
         market_data = self._run_script("market_data.py", ["--symbol", symbol, "--use-cache"])
@@ -67,34 +84,32 @@ class RecommendationEngine:
         print("  [4/6] Risk assessment...", file=sys.stderr)
         risk = self._run_script("risk_assessment.py", ["--symbol", symbol, "--position-size"])
 
-        # 5. Macro environment (real data)
-        print("  [5/6] Macro environment...", file=sys.stderr)
-        macro = self._run_script("macro_analysis.py", ["--analyze"])
+        # 5. Macro environment (real data) — region-aware sector ETFs
+        print(f"  [5/6] Macro environment (region={region})...", file=sys.stderr)
+        macro = self._run_script("macro_analysis.py", ["--analyze", "--region", region])
 
-        # 6. News sentiment (real data)
+        # 6. News sentiment (real data, region-biased domains)
         print("  [6/6] News sentiment...", file=sys.stderr)
         news = self._run_script("news_fetcher.py", ["--symbol", symbol, "--days", "3"])
-
-        # 7. Broker comparison
-        broker = self._run_script("broker_selector.py", [
-            "--symbol", symbol, "--quantity", "100", "--action", "buy", "--compare"
-        ])
 
         # Generate recommendation
         return self._generate_recommendation(
             symbol=symbol,
+            region=region,
+            default_broker=default_broker,
+            local_currency=local_currency,
             market_data=market_data,
             technical=technical,
             fundamental=fundamental,
             risk=risk,
             macro=macro,
             news=news,
-            broker=broker,
         )
 
     def _generate_recommendation(
-        self, symbol: str, market_data: Dict, technical: Dict,
-        fundamental: Dict, risk: Dict, macro: Dict, news: Dict, broker: Dict,
+        self, symbol: str, region: str, default_broker: str, local_currency: str,
+        market_data: Dict, technical: Dict,
+        fundamental: Dict, risk: Dict, macro: Dict, news: Dict,
     ) -> Dict:
         """Generate recommendation integrating all data sources"""
 
@@ -237,6 +252,8 @@ class RecommendationEngine:
             "schema_version": "2.0",
             "timestamp": datetime.now().isoformat(),
             "symbol": symbol,
+            "market": region,
+            "currency": local_currency,
             "action": action,
             "confidence": confidence,
             "score": score,
@@ -281,8 +298,13 @@ class RecommendationEngine:
                 },
             },
             "execution": {
-                "recommended_broker": broker.get("recommended_broker", "unknown"),
-                "rationale": broker.get("rationale", ""),
+                "default_broker": default_broker,
+                "currency": local_currency,
+                "note": (
+                    "Routing is market-based: ASX → Betashares (AUD), "
+                    "US → Interactive Brokers (USD), NSE/BSE → Zerodha (INR). "
+                    "Verify fees/charges on your broker's platform before executing."
+                ),
             },
             "rationale": rationale,
         }

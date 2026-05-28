@@ -28,11 +28,24 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
+# Local import: market registry for symbol → market resolution
+sys.path.insert(0, str(Path(__file__).parent))
+from market_registry import resolve as resolve_market, strip_suffix  # noqa: E402
+
 
 class NewsFetcher:
     """Fetches real news from NewsAPI and Finnhub"""
 
     SCHEMA_VERSION = "2.0"
+
+    # NewsAPI 'domains' bias per market — used for symbol-specific queries.
+    # All listed domains are English-language and free to query.
+    REGIONAL_DOMAINS = {
+        "NSE": "moneycontrol.com,livemint.com,business-standard.com,economictimes.indiatimes.com,thehindubusinessline.com",
+        "BSE": "moneycontrol.com,livemint.com,business-standard.com,economictimes.indiatimes.com,thehindubusinessline.com",
+        "ASX": "afr.com,smh.com.au,theaustralian.com.au,abc.net.au",
+        # US deliberately omitted — NewsAPI's default English pool is already US-heavy
+    }
 
     def __init__(self):
         config = self._load_config()
@@ -63,8 +76,16 @@ class NewsFetcher:
 
     # ── NewsAPI ───────────────────────────────────────────────
 
-    def _fetch_newsapi(self, query: str, days: int = 3) -> List[Dict]:
-        """Fetch from NewsAPI.org"""
+    def _fetch_newsapi(self, query: str, days: int = 3, domains: str = None) -> List[Dict]:
+        """Fetch from NewsAPI.org.
+
+        Args:
+            query:   Search query string.
+            days:    How many days back to search.
+            domains: Optional comma-separated NewsAPI 'domains' filter.
+                     Used to bias regional searches (e.g. Indian press
+                     for .NS/.BO symbols).
+        """
         if not self.newsapi_key:
             return []
 
@@ -77,6 +98,8 @@ class NewsFetcher:
             "pageSize": 15,
             "apiKey": self.newsapi_key,
         }
+        if domains:
+            params["domains"] = domains
 
         try:
             resp = requests.get(
@@ -138,15 +161,22 @@ class NewsFetcher:
             return []
 
     def _fetch_finnhub_company_news(self, symbol: str, days: int = 7) -> List[Dict]:
-        """Fetch company-specific news from Finnhub"""
+        """Fetch company-specific news from Finnhub.
+
+        Note: Finnhub's free-tier company-news endpoint reliably covers
+        US tickers only. For NSE/BSE (India) we still call it with the
+        bare ticker, but most queries return empty — NewsAPI is the
+        primary India source (handled by the caller).
+        """
         if not self.finnhub_key:
             return []
 
         from_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
         to_date = datetime.now().strftime("%Y-%m-%d")
 
-        # Finnhub uses US symbols — strip .AX suffix for ASX stocks
-        fh_symbol = symbol.replace(".AX", "")
+        # Strip any registered market suffix (.AX, .NS, .BO, …) — Finnhub
+        # only understands bare tickers.
+        fh_symbol = strip_suffix(symbol)
 
         try:
             resp = requests.get(
@@ -265,17 +295,33 @@ class NewsFetcher:
                 sources_used.append("Finnhub")
 
         if symbol:
-            # Company-specific news
+            # Resolve the symbol's market so we can bias news queries
+            # (Finnhub, NewsAPI domains) to the right region.
+            from market_registry import MARKETS as _MARKETS
+            market_info = resolve_market(symbol)
+            market_key = next(
+                (k for k, v in _MARKETS.items() if v is market_info),
+                "US",
+            )
+            bare_symbol = strip_suffix(symbol)
+
+            # Company-specific news from Finnhub. Free tier reliably covers
+            # US only, but we still call it for a chance at coverage.
             fh_company = self._fetch_finnhub_company_news(symbol, days)
             articles.extend(fh_company)
             if fh_company:
                 sources_used.append("Finnhub (company)")
 
-            # Also search NewsAPI for broader coverage
-            newsapi = self._fetch_newsapi(f"{symbol} stock", days)
+            # NewsAPI search: use the bare ticker for the query, and bias
+            # to regional domains when the market has them registered
+            # (Indian press for .NS/.BO, Australian press for .AX).
+            domains = self.REGIONAL_DOMAINS.get(market_key)
+            newsapi = self._fetch_newsapi(f"{bare_symbol} stock", days, domains=domains)
             articles.extend(newsapi)
             if newsapi:
-                sources_used.append("NewsAPI")
+                sources_used.append(
+                    f"NewsAPI ({market_key})" if domains else "NewsAPI"
+                )
 
         elif keywords:
             query = keywords.replace(",", " OR ")

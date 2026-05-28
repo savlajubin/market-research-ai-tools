@@ -38,9 +38,11 @@ fi
 echo "🔧 Making scripts executable..."
 chmod +x scripts/*.py
 
-# Test logger
-echo "🧪 Testing logger..."
-python3 scripts/logger.py --level info --message "Toolkit setup completed successfully"
+# Smoke-test the registry — proves imports + scripts dir wiring work
+echo "🧪 Testing market registry..."
+python3 scripts/market_registry.py AAPL VAS.AX RELIANCE.NS > /dev/null \
+    && echo "   registry OK" \
+    || echo "   ⚠️  registry test failed — check Python install"
 
 echo ""
 echo "✅ Setup complete!"
@@ -51,5 +53,6 @@ echo "2. Activate the virtual environment: source venv/bin/activate"
 echo "3. Read README.md and AGENT_GUIDE.md for usage instructions"
 echo ""
 echo "To test the toolkit:"
-echo "  python3 scripts/logger.py --level info --message 'Test message'"
+echo "  python3 scripts/market_data.py --symbol AAPL"
+echo "  python3 scripts/market_data.py --symbol RELIANCE.NS"
 echo ""

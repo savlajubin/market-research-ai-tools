@@ -35,19 +35,46 @@ except ImportError:
     print("Error: yfinance not installed. Run: pip install yfinance", file=sys.stderr)
     sys.exit(1)
 
+# Local import: market registry for symbol → market resolution
+sys.path.insert(0, str(Path(__file__).parent))
+from market_registry import resolve as resolve_market  # noqa: E402
+
 
 class MarketDataFetcher:
     """Fetches real-time market data with caching"""
-    
+
     SCHEMA_VERSION = "1.0"
     CACHE_DIR = "data/cache"
     CACHE_TTL_SECONDS = 300  # 5 minutes
-    
-    # FX pair mappings
+
+    # Explicit FX pair mappings (kept for legacy callers). Any pair not
+    # listed here is resolved generically via _yf_fx_symbol() so callers
+    # can request e.g. INR/USD, AUD/INR without code changes.
     FX_PAIRS = {
         "AUD/USD": "AUDUSD=X",
-        "USD/AUD": "AUDUSD=X"
+        "USD/AUD": "AUDUSD=X",
+        "INR/USD": "INRUSD=X",
+        "USD/INR": "USDINR=X",
+        "AUD/INR": "AUDINR=X",
+        "INR/AUD": "INRAUD=X",
     }
+
+    @staticmethod
+    def _yf_fx_symbol(pair: str) -> Optional[str]:
+        """
+        Generic FX-pair → yfinance symbol resolver.
+
+        yfinance follows the convention "{BASE}{QUOTE}=X" — e.g. AUDUSD=X
+        gives AUD priced in USD. We always quote forward (BASE first); if
+        the user asks for an inverted pair we still fetch the same yfinance
+        symbol and let fetch_fx_rate() invert.
+        """
+        if not pair or "/" not in pair:
+            return None
+        base, quote = pair.upper().split("/", 1)
+        if not base.isalpha() or not quote.isalpha():
+            return None
+        return f"{base}{quote}=X"
     
     def __init__(self, cache_dir: str = CACHE_DIR):
         """
@@ -120,7 +147,16 @@ class MarketDataFetcher:
                 return cached
         
         # Map pair to Yahoo Finance symbol
-        yf_symbol = self.FX_PAIRS.get(pair)
+        yf_symbol = self.FX_PAIRS.get(pair) or self._yf_fx_symbol(pair)
+        # The legacy mapping always points at the AUD-base symbol; for
+        # USD/AUD we want to invert. Detect inversion by comparing the
+        # requested pair's base to what yfinance returns.
+        invert = False
+        if yf_symbol:
+            base = pair.split("/")[0].upper() if "/" in pair else None
+            yf_base = yf_symbol[:3]
+            if base and base != yf_base:
+                invert = True
         if not yf_symbol:
             return {
                 "schema_version": self.SCHEMA_VERSION,
@@ -129,20 +165,19 @@ class MarketDataFetcher:
                 "error": f"Unsupported FX pair: {pair}",
                 "rate": None
             }
-        
+
         try:
             ticker = yf.Ticker(yf_symbol)
             info = ticker.info
             hist = ticker.history(period="1d")
-            
+
             if hist.empty:
                 raise ValueError("No data available")
-            
+
             current_rate = float(hist['Close'].iloc[-1])
-            
-            # For USD/AUD, invert the rate
-            if pair == "USD/AUD":
-                current_rate = 1.0 / current_rate if current_rate > 0 else 0
+
+            if invert and current_rate > 0:
+                current_rate = 1.0 / current_rate
             
             data = {
                 "schema_version": self.SCHEMA_VERSION,
@@ -211,8 +246,15 @@ class MarketDataFetcher:
             bid = current_price - half_spread
             ask = current_price + half_spread
             
-            # Determine market
-            market = "ASX" if symbol.endswith(".AX") else "US"
+            # Determine market via the central registry — supports US,
+            # ASX (.AX), NSE (.NS) and BSE (.BO).
+            market_info = resolve_market(symbol)
+            # Reverse-lookup the registry key for the human-facing label
+            from market_registry import MARKETS as _MARKETS
+            market = next(
+                (k for k, v in _MARKETS.items() if v is market_info),
+                "US",
+            )
             
             data = {
                 "schema_version": self.SCHEMA_VERSION,

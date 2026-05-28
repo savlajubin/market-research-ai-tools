@@ -36,8 +36,8 @@ python3 scripts/fundamental_analysis.py --symbol AAPL --moat-assessment
 python3 scripts/technical_analysis.py --symbol AAPL --timeframe daily
 python3 scripts/risk_assessment.py --symbol AAPL
 
-# Step 4: Compare execution costs
-python3 scripts/broker_selector.py --symbol AAPL --quantity 10 --action buy --compare
+# Step 4: Compare execution costs (verify on your broker's platform)
+# Symbol routing is automatic: ASX → Betashares, US → IBKR, NSE/BSE → Zerodha
 
 # Step 5: Generate recommendation and save to research vault
 python3 scripts/research_manager.py --create \
@@ -55,24 +55,29 @@ python3 scripts/portfolio_manager.py --action read
 python3 scripts/macro_analysis.py --analyze
 python3 scripts/news_fetcher.py --keywords "market,economy" --days 1
 
-# Step 3: Check FX rates (important for AUD/USD decisions)
-python3 scripts/fx_optimizer.py --pair AUD/USD --analyze
+# Step 3: Spot-check FX rates if you're moving cash between accounts (optional;
+# trades themselves stay in their account's native currency)
+python3 scripts/market_data.py --fx AUD/USD
+python3 scripts/market_data.py --fx AUD/INR
 
-# Step 4: For each candidate (ASX or US):
+# Step 4: For each candidate (ASX, US, or India):
 # ASX Example (VAS.AX - Vanguard Australian Shares)
 python3 scripts/market_data.py --symbol VAS.AX
 python3 scripts/fundamental_analysis.py --symbol VAS.AX
 python3 scripts/risk_assessment.py --symbol VAS.AX --position-size --risk-tolerance 0.02
-python3 scripts/broker_selector.py --symbol VAS.AX --quantity 11 --action buy --compare
 
 # US Example (VOO - S&P 500 ETF)
 python3 scripts/market_data.py --symbol VOO
 python3 scripts/fundamental_analysis.py --symbol VOO
 python3 scripts/risk_assessment.py --symbol VOO --position-size --risk-tolerance 0.02
-python3 scripts/broker_selector.py --symbol VOO --quantity 3 --action buy --compare
+
+# India Example (NIFTYBEES.NS - Nifty 50 ETF)
+python3 scripts/market_data.py --symbol NIFTYBEES.NS
+python3 scripts/fundamental_analysis.py --symbol NIFTYBEES.NS
+python3 scripts/risk_assessment.py --symbol NIFTYBEES.NS --position-size --risk-tolerance 0.02
 
 # Step 5: Compare options and recommend based on:
-# - Execution costs (fees + FX)
+# - Execution costs (verify on broker platform)
 # - Risk metrics (volatility, drawdown)
 # - Macro environment
 # - Diversification needs
@@ -135,9 +140,9 @@ When making recommendations, always consider:
    - Ensure moat score >= 6 for quality
 
 2. **Cost Optimization**
-   - Always run broker_selector.py to minimize fees
-   - Consider FX costs for cross-border trades
-   - Factor in bid-ask spreads
+   - Routing is automatic: ASX → Betashares (AUD), US → IBKR (USD), NSE/BSE → Zerodha (INR)
+   - Consider FX costs for cross-border trades (AUD/USD, AUD/INR)
+   - Factor in bid-ask spreads and broker statutory charges (STT, GST in India)
 
 3. **Risk Management**
    - Position sizing based on risk tolerance
@@ -177,9 +182,9 @@ When providing recommendations, use this structure:
 - **Estimated Cost**: $[AMOUNT] [CURRENCY]
 
 ## Execution Instructions
-- **Broker**: [Betashares Direct / Interactive Brokers]
-- **Rationale**: [Why this broker - fee breakdown]
-- **Total Execution Cost**: $[AMOUNT] ([PERCENTAGE]%)
+- **Broker**: [Betashares Direct (ASX) / Interactive Brokers (US) / Zerodha (NSE/BSE)]
+- **Rationale**: [Why this broker — usually the default for the symbol's market]
+- **Notes**: [Verify charges on broker platform; for India factor in STT, GST, stamp duty]
 
 ## Risk Warnings
 [Any elevated risks, volatility concerns, or macro headwinds]
@@ -196,8 +201,7 @@ investment-toolkit/
 ├── README.md                          # This file
 ├── AGENT_GUIDE.md                     # Detailed agent instructions
 ├── data/
-│   ├── portfolio_state.json          # Current holdings and cash
-│   ├── fx_rates_history.json         # Historical FX rates
+│   ├── portfolio_state.json          # Current holdings and cash (per-account, per-currency)
 │   └── cache/                         # Cached market data (5 min TTL)
 ├── research/
 │   ├── YYYY-MM-DD/                    # Dated research directories
@@ -209,23 +213,19 @@ investment-toolkit/
 │   └── system/
 │       └── YYYY-MM-DD.log             # Daily system logs
 ├── scripts/
+│   ├── market_registry.py             # Symbol → market/currency/broker mapping
 │   ├── market_data.py                 # Fetch real-time market data
 │   ├── economic_calendar.py           # Fetch economic events
-│   ├── news_fetcher.py                # Fetch news and geopolitical events
+│   ├── news_fetcher.py                # Fetch news (region-biased domains)
 │   ├── technical_analysis.py          # Calculate technical indicators
 │   ├── fundamental_analysis.py        # Fetch fundamentals and assess moats
 │   ├── risk_assessment.py             # Calculate risk metrics
-│   ├── broker_selector.py             # Determine optimal broker/account
-│   ├── fee_calculator.py              # Calculate execution costs
-│   ├── fx_optimizer.py                # Analyze FX conversion timing
 │   ├── macro_analysis.py              # Analyze macro/geopolitical factors
-│   ├── portfolio_manager.py           # Update portfolio state
+│   ├── portfolio_manager.py           # Update portfolio state (per-account, per-currency)
 │   ├── research_manager.py            # Create/search research entries
-│   ├── trade_logger.py                # Log trades
-│   └── logger.py                      # System logging utility
+│   └── trade_logger.py                # Log trades
 ├── config/
 │   ├── risk_parameters.json           # Risk thresholds and limits
-│   ├── fee_schedules.json             # Broker fee structures
 │   └── api_keys.json                  # API credentials (gitignored)
 └── requirements.txt                   # Python dependencies
 ```
@@ -278,24 +278,15 @@ Edit `config/risk_parameters.json` to adjust risk tolerance:
 }
 ```
 
-### Fee Schedules
+### Fee Handling
 
-Edit `config/fee_schedules.json` to match your broker fees:
-```json
-{
-  "betashares": {
-    "etf_brokerage": 0.00,
-    "stock_brokerage": 9.90,
-    "fx_spread": 0.0000
-  },
-  "interactive_brokers": {
-    "us_stock_per_share": 0.005,
-    "us_stock_min": 1.00,
-    "us_stock_max_pct": 0.01,
-    "fx_spread": 0.0002
-  }
-}
-```
+Brokerage fees are no longer modelled in code — they're predictable enough to track manually or have the AI agent compute on the fly when needed. As a quick reference for the three supported brokers:
+
+- **Betashares Direct (ASX)**: $0 brokerage on all ASX-listed ETFs and ASX 300 constituents.
+- **Interactive Brokers (US)**: Tiered ~$0.005/share, $1 minimum, capped at 1% of trade value. ~0.02% FX spread on AUD↔USD.
+- **Zerodha (NSE/BSE)**: $0 brokerage on equity delivery. Statutory charges apply: STT 0.1%, NSE/BSE exchange charges (~0.003%), SEBI 0.0001%, stamp duty 0.015% buy-side, GST 18% on (brokerage + exchange + SEBI).
+
+Verify on each broker's website before executing — fee structures change.
 
 ## Script Reference
 
@@ -303,14 +294,18 @@ Edit `config/fee_schedules.json` to match your broker fees:
 ```bash
 python3 scripts/portfolio_manager.py --action read
 python3 scripts/portfolio_manager.py --action update --account betashares --symbol VAS.AX --quantity 100 --price 85.50 --action-type buy
+python3 scripts/portfolio_manager.py --action update --account zerodha --symbol RELIANCE.NS --quantity 10 --price 2850.00 --action-type buy
 python3 scripts/portfolio_manager.py --action allocations
 ```
 
 ### Market Data
 ```bash
-python3 scripts/market_data.py --symbol VAS.AX
-python3 scripts/market_data.py --symbol AAPL
+python3 scripts/market_data.py --symbol VAS.AX           # ASX
+python3 scripts/market_data.py --symbol AAPL             # US
+python3 scripts/market_data.py --symbol RELIANCE.NS      # NSE (India)
+python3 scripts/market_data.py --symbol RELIANCE.BO      # BSE (India)
 python3 scripts/market_data.py --fx AUD/USD
+python3 scripts/market_data.py --fx AUD/INR
 python3 scripts/market_data.py --symbol VAS.AX --use-cache
 ```
 
@@ -324,9 +319,12 @@ python3 scripts/risk_assessment.py --portfolio
 
 ### Decision Support
 ```bash
-python3 scripts/broker_selector.py --symbol VAS.AX --quantity 100 --action buy
-python3 scripts/fee_calculator.py --broker betashares --symbol VAS.AX --quantity 100 --price 86.20
-python3 scripts/fx_optimizer.py --pair AUD/USD --analyze
+# Spot-check an FX rate (no history tracking — just current)
+python3 scripts/market_data.py --fx AUD/USD
+python3 scripts/market_data.py --fx AUD/INR
+
+python3 scripts/macro_analysis.py --analyze --region US
+python3 scripts/macro_analysis.py --analyze --region NSE   # India sector ETFs
 ```
 
 ### Information Gathering
