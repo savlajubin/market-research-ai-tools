@@ -35,3 +35,9 @@ logs/system/
 .hypothesis/
 htmlcov/
 .coverage
+
+# Personal financial data (this repo is public)
+config/*.bak
+data/portfolio_state.json
+data/portfolio_state.backup-*.json
+research/
