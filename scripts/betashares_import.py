@@ -30,18 +30,23 @@ A successful apply in any mode stamps every Betashares position's
 last_updated and records last_import_through, so the brief's staleness
 check reflects the import.
 
-Why incremental by default: the export only reaches back to 2026-06-09, but
-the account holds units bought before then. A full replay of a truncated
-export would silently delete real holdings.
+Why incremental by default: a full replay is only right when the export
+covers the account from its first deposit. The Betashares Direct
+"transactions" export (columns Effective Date, Activity Type, Gross, Symbol,
+Brokerage, Price, Quantity, Details) does, so --full is safe with it. A
+shorter export would silently delete real holdings, which is why --full
+refuses when the running cash goes negative.
 
 Row handling (matched on the type/description text, case-insensitive):
     Deposit                      -> cash +amount
     Withdrawal                   -> cash -amount
     Buy                          -> units/cost +, cash -amount
     Sell                         -> units -, cost by avg, cash +amount
-    Distribution reinvestment/DRP -> units/cost +, cash unchanged
     Distribution (cash)          -> cash +amount
+    Distribution reinvestment/DRP -> units/cost +, cash -amount
     Fee                          -> cash -amount
+Betashares books a DRP as a cash Distribution row followed by a
+"Distribution reinvestment" row that spends it, so the two net to zero.
 
 Columns are detected by header name, so small format changes still parse.
 The detected column map is printed so you can check it.
@@ -68,11 +73,11 @@ QTY_TOL = 1e-4
 
 COLUMNS = {
     "date": ["trade date", "transaction date", "date", "settlement date", "effective date"],
-    "type": ["transaction type", "type", "activity", "action", "description", "details"],
+    "type": ["transaction type", "activity type", "type", "activity", "action", "description", "details"],
     "code": ["asx code", "code", "symbol", "ticker", "security code", "security", "investment"],
     "units": ["units", "quantity", "qty", "no. of units", "number of units"],
     "price": ["unit price", "price", "price per unit"],
-    "amount": ["net amount", "amount", "value", "total", "consideration", "net value"],
+    "amount": ["net amount", "gross", "amount", "value", "total", "consideration", "net value"],
 }
 HOLDINGS_COLUMNS = {
     "code": ["asx code", "code", "symbol", "ticker", "security code", "security", "investment"],
@@ -176,7 +181,11 @@ def load_rows(path: Path, warnings: List[str]) -> (List[Dict], Dict[str, str]):
                 "price": abs(parse_number(r.get(cols.get("price", ""), ""))) if "price" in cols else 0.0,
                 "amount": abs(parse_number(r.get(cols["amount"], ""))),
             })
-    rows.sort(key=lambda x: (x["date"], x["line"]))
+    # Betashares exports newest-first, so within a day a deposit sits below the buys it
+    # funded. Restore chronological order within each day before the stable date sort.
+    if rows and rows[0]["date"] > rows[-1]["date"]:
+        rows.reverse()
+    rows.sort(key=lambda x: x["date"])
     return rows, cols
 
 
@@ -198,13 +207,10 @@ def replay(rows: List[Dict], warnings: List[str]) -> Dict:
             cash -= amount
         elif k == "distribution":
             cash += amount
-        elif k == "buy":
+        elif k in ("buy", "drp"):
             qty[sym] += units
             cost[sym] += amount
             cash -= amount
-        elif k == "drp":
-            qty[sym] += units
-            cost[sym] += amount
         elif k == "sell":
             if qty[sym] - units < -QTY_TOL:
                 complete = False
@@ -220,7 +226,7 @@ def replay(rows: List[Dict], warnings: List[str]) -> Dict:
                             "export is probably truncated")
     positions = {s: {"quantity": round(q, 6), "total_cost": round(cost[s], 2)}
                  for s, q in qty.items() if q > QTY_TOL}
-    return {"positions": positions, "cash": round(cash, 2), "history_looks_complete": complete}
+    return {"positions": positions, "cash": round(cash, 2), "history_looks_complete": complete and bool(rows)}
 
 
 def compare(rebuilt: Dict, account: Dict) -> Dict:
