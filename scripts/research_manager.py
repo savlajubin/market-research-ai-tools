@@ -10,7 +10,7 @@ Usage:
     python scripts/research_manager.py --create \
       --title "Apple Q4 2023 Analysis" \
       --tags "AAPL,technology,earnings" \
-      --content "Analysis content here..."
+      --content "Analysis content here..."   # or --content-file brief.md
 
     # Search research vault
     python scripts/research_manager.py --search \
@@ -310,6 +310,7 @@ def main():
     parser.add_argument('--title', help='Research title')
     parser.add_argument('--tags', help='Comma-separated tags')
     parser.add_argument('--content', help='Markdown content')
+    parser.add_argument('--content-file', help='Read Markdown content from this file instead of --content')
     parser.add_argument('--category', default='analysis', help='Category')
     parser.add_argument('--symbols', help='Comma-separated symbols')
     
@@ -322,8 +323,14 @@ def main():
     
     args = parser.parse_args()
     
+    if args.content_file:
+        if args.content:
+            print("Error: pass --content or --content-file, not both", file=sys.stderr)
+            sys.exit(1)
+        args.content = Path(args.content_file).expanduser().read_text(encoding='utf-8')
+
     manager = ResearchManager()
-    
+
     try:
         if args.create:
             if not args.title or not args.tags or not args.content:
