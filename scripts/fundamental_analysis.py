@@ -27,8 +27,9 @@ from typing import Dict, List, Optional
 try:
     import yfinance as yf
     import pandas as pd
+    import numpy as np
 except ImportError:
-    print("Error: yfinance required. pip install yfinance pandas", file=sys.stderr)
+    print("Error: yfinance required. pip install yfinance pandas numpy", file=sys.stderr)
     sys.exit(1)
 
 
@@ -312,6 +313,205 @@ class FundamentalAnalyzer:
             "evidence": evidence,
         }
 
+    # ── Long-term view (multi-year consensus EPS) ─────────────
+
+    @staticmethod
+    def _num(val) -> Optional[float]:
+        try:
+            f = float(val)
+            return None if pd.isna(f) else f
+        except (TypeError, ValueError):
+            return None
+
+    def _fiscal_year_ends(self, info: Dict) -> Dict[str, Optional[str]]:
+        """Map yfinance estimate periods (0y, +1y) to fiscal year-end dates.
+        `nextFiscalYearEnd` is the end of the current (0y) fiscal year."""
+        def to_ts(epoch):
+            try:
+                return pd.Timestamp(int(epoch), unit="s")
+            except (TypeError, ValueError):
+                return None
+
+        nxt = to_ts(info.get("nextFiscalYearEnd"))
+        if nxt is None:
+            last = to_ts(info.get("lastFiscalYearEnd"))
+            nxt = last + pd.DateOffset(years=1) if last is not None else None
+        if nxt is None:
+            return {"0y": None, "+1y": None}
+        return {
+            "0y": nxt.strftime("%Y-%m-%d"),
+            "+1y": (nxt + pd.DateOffset(years=1)).strftime("%Y-%m-%d"),
+        }
+
+    def _historical_pe(self, ticker: yf.Ticker) -> Optional[Dict]:
+        """P/E at each reported fiscal year-end: closing price on that date
+        divided by that year's EPS. Uses the reported Diluted EPS row when
+        yfinance has it; otherwise net income to common ÷ the average of
+        opening and closing share counts (an approximation, flagged)."""
+        try:
+            inc = ticker.income_stmt
+            if inc is None or inc.empty:
+                return None
+            bal = ticker.balance_sheet
+            hist = ticker.history(period="10y", interval="1d", auto_adjust=False)
+            if hist.empty:
+                return None
+            closes = hist["Close"]
+            closes.index = closes.index.tz_localize(None)
+
+            def row(df, *names):
+                for n in names:
+                    if df is not None and n in df.index:
+                        return df.loc[n]
+                return None
+
+            eps_row = row(inc, "Diluted EPS", "Basic EPS")
+            ni_row = row(inc, "Net Income Common Stockholders", "Net Income")
+            sh_row = row(bal, "Ordinary Shares Number", "Share Issued")
+
+            fy_dates = sorted(inc.columns)
+            years = []
+            methods = set()
+            for i, fy in enumerate(fy_dates):
+                eps = self._num(eps_row.get(fy)) if eps_row is not None else None
+                if eps is not None:
+                    methods.add("reported diluted EPS")
+                else:
+                    ni = self._num(ni_row.get(fy)) if ni_row is not None else None
+                    sh = self._num(sh_row.get(fy)) if sh_row is not None else None
+                    prev = self._num(sh_row.get(fy_dates[i - 1])) if (sh_row is not None and i > 0) else None
+                    if ni is None or not sh:
+                        continue
+                    eps = ni / ((sh + prev) / 2 if prev else sh)
+                    methods.add("net income ÷ avg shares (approx.)")
+                if eps <= 0:
+                    continue
+                px = closes[closes.index <= pd.Timestamp(fy)]
+                if px.empty:
+                    continue
+                price = float(px.iloc[-1])
+                years.append({
+                    "fiscal_year_end": pd.Timestamp(fy).strftime("%Y-%m-%d"),
+                    "eps": round(eps, 2),
+                    "price": round(price, 2),
+                    "pe": round(price / eps, 1),
+                })
+
+            if not years:
+                return None
+            return {
+                "by_fiscal_year": years,
+                "median": round(float(np.median([y["pe"] for y in years])), 1),
+                "years_covered": len(years),
+                "eps_method": ", ".join(sorted(methods)),
+            }
+        except Exception as e:
+            print(f"  historical P/E unavailable: {e}", file=sys.stderr)
+            return None
+
+    def _long_term_view(self, ticker: yf.Ticker, info: Dict) -> Optional[Dict]:
+        """Longest-dated analyst data: consensus EPS per fiscal year, its
+        revision trend, and what the furthest year's EPS is worth at (a)
+        today's trailing multiple and (b) the stock's own historical median
+        multiple. These are derived values, NOT published price targets."""
+        try:
+            est = ticker.earnings_estimate
+        except Exception:
+            est = None
+        if est is None or est.empty:
+            return None
+
+        fy_end = self._fiscal_year_ends(info)
+        eps_consensus = []
+        for period in ("0y", "+1y"):
+            if period not in est.index:
+                continue
+            r = est.loc[period]
+            avg = self._num(r.get("avg"))
+            if avg is None:
+                continue
+            growth = self._num(r.get("growth"))
+            eps_consensus.append({
+                "period": period,
+                "fiscal_year_end": fy_end.get(period),
+                "avg": round(avg, 2),
+                "low": round(self._num(r.get("low")) or avg, 2),
+                "high": round(self._num(r.get("high")) or avg, 2),
+                "growth_pct": round(growth * 100, 1) if growth is not None else None,
+                "num_analysts": int(self._num(r.get("numberOfAnalysts")) or 0),
+            })
+        if not eps_consensus:
+            return None
+        far = eps_consensus[-1]
+
+        # Revision trend on the furthest year (earliest signal of a
+        # strengthening/weakening long-term case)
+        revision_90d = None
+        try:
+            trend = ticker.eps_trend
+            if trend is not None and far["period"] in trend.index:
+                cur = self._num(trend.loc[far["period"]].get("current"))
+                ago = self._num(trend.loc[far["period"]].get("90daysAgo"))
+                if cur is not None and ago:
+                    revision_90d = round((cur / ago - 1) * 100, 2)
+        except Exception:
+            pass
+
+        revisions_30d = None
+        try:
+            rev = ticker.eps_revisions
+            if rev is not None and far["period"] in rev.index:
+                r = rev.loc[far["period"]]
+                revisions_30d = {
+                    "up": int(self._num(r.get("upLast30days")) or 0),
+                    "down": int(self._num(r.get("downLast30days")) or 0),
+                }
+        except Exception:
+            pass
+
+        ltg = None
+        try:
+            ge = ticker.growth_estimates
+            if ge is not None and "LTG" in ge.index:
+                v = self._num(ge.loc["LTG"].get("stockTrend"))
+                ltg = round(v * 100, 1) if v is not None else None
+        except Exception:
+            pass
+
+        hist_pe = self._historical_pe(ticker)
+        trailing_pe = self._num(info.get("trailingPE"))
+
+        def valued(pe: Optional[float]) -> Optional[Dict]:
+            if not pe:
+                return None
+            return {
+                "pe": round(pe, 2),
+                "low": round(far["low"] * pe, 2),
+                "avg": round(far["avg"] * pe, 2),
+                "high": round(far["high"] * pe, 2),
+            }
+
+        value = {
+            "far_fiscal_year_end": far["fiscal_year_end"],
+            "far_period": far["period"],
+            "at_current_pe": valued(trailing_pe),
+            "at_historical_median_pe": valued(hist_pe["median"]) if hist_pe else None,
+        }
+
+        return {
+            "eps_consensus": eps_consensus,
+            "eps_revision_90d_pct": revision_90d,
+            "eps_revisions_30d": revisions_30d,
+            "ltg_5y_pct": ltg,
+            "historical_pe": hist_pe,
+            "value_at_far_eps": value,
+            "note": (
+                "Derived: furthest consensus EPS × a multiple. Not a published "
+                "price target. at_historical_median_pe is a re-rating case, "
+                "not a forecast."
+            ),
+        }
+
     # ── Main Analysis ─────────────────────────────────────────
 
     def analyze(self, symbol: str, moat_assessment: bool = True) -> Dict:
@@ -371,6 +571,11 @@ class FundamentalAnalyzer:
                 # Moat assessment
                 if moat_assessment:
                     result["moat_assessment"] = self._assess_moat(info, fundamentals)
+
+                # Long-term view (multi-year consensus EPS + what it's worth)
+                long_term = self._long_term_view(ticker, info)
+                if long_term:
+                    result["long_term"] = long_term
 
                 # Earnings date
                 try:

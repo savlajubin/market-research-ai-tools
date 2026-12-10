@@ -85,6 +85,17 @@ class RiskAssessor:
         drawdown = (cumulative - running_max) / running_max
         return float(drawdown.min())
 
+    def _recommended_position_pct(self, volatility: float) -> float:
+        """Volatility-tiered position size cap, % of portfolio."""
+        max_pos = self.risk_params.get("max_position_size_pct", 10.0)
+        if volatility > 0.30:
+            return 2.0
+        if volatility > 0.25:
+            return 3.0
+        if volatility > 0.20:
+            return 5.0
+        return min(8.0, max_pos)
+
     def _calculate_current_drawdown(self, prices: pd.Series) -> float:
         """How far below the peak we currently are"""
         if prices.empty:
@@ -169,11 +180,16 @@ class RiskAssessor:
             sortino = self._calculate_sortino_ratio(returns_aligned)
             var_95 = self._calculate_var(returns_aligned)
 
+            peak_idx = prices.idxmax()
             risk_metrics = {
                 "volatility_annual": round(volatility, 4),
                 "beta": round(beta, 2),
                 "max_drawdown": round(max_drawdown, 4),
                 "current_drawdown": round(current_drawdown, 4),
+                # Peak the drawdown is measured from (2-year window)
+                "peak_close": round(float(prices.max()), 2),
+                "peak_date": peak_idx.strftime("%Y-%m-%d"),
+                "drawdown_window": "2y",
                 "sharpe_ratio": round(sharpe, 2),
                 "sortino_ratio": round(sortino, 2),
                 "var_95": round(var_95, 4),
@@ -186,28 +202,20 @@ class RiskAssessor:
                 "30_pct": round(min(volatility * 0.5, 0.15), 2),
             }
 
+            rec = self._recommended_position_pct(volatility)
             result = {
                 "schema_version": self.SCHEMA_VERSION,
                 "symbol": symbol,
                 "timestamp": datetime.now().isoformat(),
                 "risk_metrics": risk_metrics,
                 "drawdown_probability": drawdown_prob,
+                "recommended_position_pct": rec,
             }
 
             if position_size:
-                max_pos = self.risk_params.get("max_position_size_pct", 10.0)
-                if volatility > 0.30:
-                    rec = 2.0
-                elif volatility > 0.25:
-                    rec = 3.0
-                elif volatility > 0.20:
-                    rec = 5.0
-                else:
-                    rec = min(8.0, max_pos)
-
                 result["position_sizing"] = {
                     "recommended_pct": rec,
-                    "max_position_pct": max_pos,
+                    "max_position_pct": self.risk_params.get("max_position_size_pct", 10.0),
                 }
 
             result["warnings"] = self._generate_warnings(risk_metrics)

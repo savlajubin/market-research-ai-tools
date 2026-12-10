@@ -53,7 +53,7 @@ class MacroAnalyzer:
     def _run_econ_calendar(self, args: List[str]) -> Optional[Dict]:
         """Run economic_calendar.py and parse output"""
         try:
-            cmd = ["python3", str(self.scripts_dir / "economic_calendar.py")] + args
+            cmd = [sys.executable, str(self.scripts_dir / "economic_calendar.py")] + args
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
             return json.loads(result.stdout)
         except Exception as e:
@@ -212,11 +212,18 @@ class MacroAnalyzer:
                 extras["quarterly_headline"] = qh
             if extras:
                 result["extra_measures"] = extras
-                result["note"] = (
-                    "Primary value is ABS Monthly CPI Indicator (most current "
-                    "but volatile, ~50 items). RBA's policy view is anchored "
-                    "on the trimmed mean which is more stable."
-                )
+                src = (inf.get("source") or "")
+                if src.startswith("RBA"):
+                    result["note"] = (
+                        f"Primary value is {src} (ABS Monthly CPI Indicator "
+                        "unavailable this run)."
+                    )
+                else:
+                    result["note"] = (
+                        "Primary value is ABS Monthly CPI Indicator (most current "
+                        "but volatile, ~50 items). RBA's policy view is anchored "
+                        "on the trimmed mean which is more stable."
+                    )
 
         return result
 
@@ -573,6 +580,7 @@ class MacroAnalyzer:
                 "country": macro_region,
                 "count": upcoming_events.get("count", 0),
                 "events": upcoming_events.get("events", [])[:15],
+                "status": upcoming_events.get("status", "unknown"),
                 "source": upcoming_events.get("source", ""),
             },
             "upcoming_earnings": {

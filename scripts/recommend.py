@@ -43,7 +43,7 @@ class RecommendationEngine:
     def _run_script(self, script_name: str, args: List[str]) -> Dict:
         """Run a toolkit script and return JSON output"""
         try:
-            cmd = ["python3", str(self.scripts_dir / script_name)] + args
+            cmd = [sys.executable, str(self.scripts_dir / script_name)] + args
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
             return json.loads(result.stdout)
         except subprocess.CalledProcessError as e:

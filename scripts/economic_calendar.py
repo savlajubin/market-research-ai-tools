@@ -26,6 +26,7 @@ API Keys Required (config/api_keys.json):
 
 import argparse
 import json
+import re
 import sys
 import time
 import requests
@@ -136,7 +137,11 @@ class EconomicData:
         if not self.av_key:
             return None
 
-        cache_name = f"av_{function}"
+        # Key on the params too: TREASURY_YIELD is called for both 10year
+        # and 2year, and a function-only key made the 2Y read return the
+        # cached 10Y series (a fake 0.0 spread / "inversion").
+        suffix = "_".join(f"{k}-{v}" for k, v in sorted((extra_params or {}).items()))
+        cache_name = f"av_{function}" + (f"_{suffix}" if suffix else "")
         cached = self._read_cache(cache_name)
         if cached is not None:
             return cached
@@ -442,8 +447,15 @@ class EconomicData:
         except Exception as e:
             print(f"  ABS layer error: {e}", file=sys.stderr)
 
-        # If neither RBA quarterly nor ABS monthly populated inflation_rate,
-        # we'll fall back to FRED below. Otherwise mark the source layer.
+        # ABS monthly unavailable: use the RBA trimmed mean (the RBA's own
+        # policy-relevant measure) rather than reporting inflation missing.
+        if "inflation_rate" not in ind:
+            fallback = ind.get("cpi_trimmed_mean") or ind.get("cpi_quarterly")
+            if fallback:
+                ind["inflation_rate"] = fallback
+                ind.setdefault("cpi", fallback)
+
+        # If still no inflation_rate, we'll fall back to FRED below.
 
         # ── Layer 3: FRED fallback for whatever's still missing ──
         if not self.fred_key:
@@ -530,6 +542,25 @@ class EconomicData:
 
     # ── US indicators (Alpha Vantage) ────────────────────────
 
+    @staticmethod
+    def _cpi_yoy_series(cpi_data: Dict) -> List[tuple]:
+        """[(date, yoy_pct), ...] newest-first, matching each monthly CPI
+        print to the print exactly 12 months earlier."""
+        by_month = {}
+        for row in cpi_data.get("data", []):
+            try:
+                by_month[row["date"][:7]] = (row["date"], float(row["value"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        out = []
+        for ym in sorted(by_month, reverse=True):
+            y, m = int(ym[:4]), ym[5:7]
+            prior = by_month.get(f"{y - 1}-{m}")
+            if prior and prior[1] > 0:
+                date, val = by_month[ym]
+                out.append((date, (val / prior[1] - 1) * 100))
+        return out
+
     def _fetch_indicators_us(self) -> Dict:
         """Fetch all key economic indicators from Alpha Vantage"""
         print("  Fetching economic indicators...", file=sys.stderr)
@@ -560,8 +591,21 @@ class EconomicData:
                 "source": "Alpha Vantage / BLS",
             }
 
-        # Inflation Rate
-        inf_data = self._av_fetch("INFLATION")
+        # Inflation Rate — prefer CPI YoY derived from the monthly BLS series
+        # (current to last month). Alpha Vantage's INFLATION endpoint is the
+        # World Bank annual figure and can be years old.
+        cpi_yoy = self._cpi_yoy_series(cpi_data) if cpi_data else []
+        if cpi_yoy:
+            values = [v for _, v in cpi_yoy[:6]]
+            diff = values[0] - values[-1]
+            indicators["inflation_rate"] = {
+                "value": round(cpi_yoy[0][1], 2),
+                "unit": "% YoY",
+                "date": cpi_yoy[0][0],
+                "trend": "stable" if abs(diff) < 0.1 else ("rising" if diff > 0 else "declining"),
+                "source": "Derived: BLS CPI-U YoY (via Alpha Vantage)",
+            }
+        inf_data = None if cpi_yoy else self._av_fetch("INFLATION")
         if inf_data:
             latest = self._latest_value(inf_data)
             indicators["inflation_rate"] = {
@@ -707,7 +751,9 @@ class EconomicData:
         impact_rank = {"low": 0, "medium": 1, "high": 2}
         threshold = impact_rank.get(min_impact.lower(), 0)
 
+        self.calendar_status = "ok"
         if not self.fh_key:
+            self.calendar_status = "unavailable: no Finnhub key configured"
             return []
 
         cache_name = f"econ_cal_{country}_{days}d_{min_impact}"
@@ -758,7 +804,11 @@ class EconomicData:
             return filtered
 
         except Exception as e:
-            print(f"  Finnhub economic calendar error: {e}", file=sys.stderr)
+            # Redact the API token that requests puts in the error URL
+            msg = re.sub(r"token=[^&\s]+", "token=***", str(e))
+            print(f"  Finnhub economic calendar error: {msg}", file=sys.stderr)
+            # Say so in the output: an empty list must not read as a quiet week
+            self.calendar_status = f"unavailable: {msg}"
             return []
 
     # ── VIX from yfinance ────────────────────────────────────
@@ -849,6 +899,7 @@ class EconomicData:
                 "days_ahead": earnings_days,
                 "count": len(econ_events),
                 "events": econ_events,
+                "status": self.calendar_status,
                 "source": "Finnhub /calendar/economic (filtered by country)",
             },
         }
@@ -915,6 +966,7 @@ def main():
                     "min_impact": args.impact,
                     "count": len(events),
                     "events": events,
+                    "status": econ.calendar_status,
                 },
             }
         elif args.vix:
