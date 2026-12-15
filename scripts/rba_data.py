@@ -64,6 +64,7 @@ class RBAFetcher:
         "f2":   "f2-data.csv",     # Capital market yields (govt bonds)
         "g1":   "g1-data.csv",     # Consumer price inflation
         "a2":   "a2-data.csv",     # Monetary policy decisions (cash rate changes)
+        "f11.1": "f11.1-data.csv", # Exchange rates, daily (2023 to current)
     }
 
     # Important series IDs from each table. These are stable — RBA doesn't
@@ -82,6 +83,7 @@ class RBAFetcher:
         "govt_bond_3y":           "FCMYGBAG3D",   # F2
         "govt_bond_5y":           "FCMYGBAG5D",   # F2
         "govt_bond_10y":          "FCMYGBAG10D",  # F2
+        "aud_usd":                "FXRUSD",       # F11.1 — A$1 = USD, 4pm daily
         "cpi_yoy":                "GCPIAGYP",     # G1 — All groups CPI, year-ended %
         "cpi_trimmed_mean_yoy":   "GCPIEITCYP",   # G1 — Trimmed mean YoY (RBA's preferred)
         "cpi_weighted_median_yoy": "GCPIXVIYP",   # G1 — Weighted median YoY
@@ -302,6 +304,17 @@ class RBAFetcher:
             "trend": self.trend(obs),
             "source": "RBA F1.1 (cash rate, monthly average — lags decisions)",
         }
+
+    def aud_usd_on(self, on_date: str) -> Optional[Dict]:
+        """RBA 4pm AUD/USD (USD per A$1) for `on_date`, or the last
+        published rate before it (weekends, holidays). The ATO accepts RBA
+        rates for converting foreign-currency CGT amounts."""
+        obs = self._series("f11.1", self.SERIES["aud_usd"])
+        for o in obs:
+            if o["date"] <= on_date:
+                return {"value": o["value"], "date": o["date"], "requested": on_date,
+                        "source": "RBA F11.1 (A$1 = USD, 4pm)"}
+        return None
 
     def govt_bond_yields(self) -> Dict[str, Dict]:
         """Australian government bond yields at 2Y/3Y/5Y/10Y tenors."""

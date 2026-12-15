@@ -1,0 +1,6 @@
+{
+  "ACN": {
+    "group": "IT services and consulting",
+    "peers": ["IBM", "CTSH", "INFY", "WIT", "EPAM", "CAP.PA"]
+  }
+}

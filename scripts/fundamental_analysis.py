@@ -246,6 +246,10 @@ class FundamentalAnalyzer:
                     "source": "yfinance get_earnings_dates",
                 }
             past = ed[ed["Reported EPS"].notna()].sort_index(ascending=False).head(8)
+            try:
+                closes = ticker.history(period="3y", interval="1d")["Close"].dropna()
+            except Exception:
+                closes = pd.Series(dtype=float)
             quarters = []
             for ts, r in past.iterrows():
                 quarters.append({
@@ -253,13 +257,24 @@ class FundamentalAnalyzer:
                     "eps_estimate": round(float(r["EPS Estimate"]), 2) if pd.notna(r["EPS Estimate"]) else None,
                     "eps_actual": round(float(r["Reported EPS"]), 2),
                     "surprise_pct": round(float(r["Surprise(%)"]), 2) if pd.notna(r.get("Surprise(%)")) else None,
+                    "price_reaction_pct": self.earnings_reaction(closes, ts),
                 })
             if quarters:
                 surprises = [q["surprise_pct"] for q in quarters if q["surprise_pct"] is not None]
+                moves = [q["price_reaction_pct"] for q in quarters if q["price_reaction_pct"] is not None]
                 out["recent_quarters"] = quarters
                 out["beat_count"] = sum(1 for x in surprises if x > 0)
                 out["quarters_counted"] = len(surprises)
                 out["median_surprise_pct"] = round(float(np.median(surprises)), 2) if surprises else None
+                if moves:
+                    out["reaction"] = {
+                        "median_abs_move_pct": round(float(np.median(np.abs(moves))), 2),
+                        "largest_drop_pct": round(min(moves), 2),
+                        "largest_rise_pct": round(max(moves), 2),
+                        "up_count": sum(1 for m in moves if m > 0),
+                        "quarters": len(moves),
+                        "note": "One-session move on the report: close before the release to close after it.",
+                    }
 
         try:
             cal = ticker.calendar
@@ -276,6 +291,86 @@ class FundamentalAnalyzer:
                 v = cal.get(k_src)
                 if v is not None and nxt.get(k_out) is None:
                     nxt[k_out] = round(float(v), 2) if k_out.startswith("eps") else v
+        return out or None
+
+    @staticmethod
+    def earnings_reaction(closes: pd.Series, ts) -> Optional[float]:
+        """% move across the earnings release. Before the open, compare that
+        day's close with the prior close; after the close, the next day's
+        close with that day's."""
+        if closes is None or closes.empty:
+            return None
+        idx = closes.index
+        day = ts.normalize()
+        if getattr(idx, "tz", None) is None and getattr(day, "tz", None) is not None:
+            day = day.tz_localize(None)
+        elif getattr(idx, "tz", None) is not None:
+            day = day.tz_convert(idx.tz) if day.tz is not None else day.tz_localize(idx.tz)
+        before_open = ts.hour < 9 or (ts.hour == 9 and ts.minute < 30)
+        on_or_after = closes[idx.normalize() >= day.normalize()]
+        before = closes[idx.normalize() < day.normalize()]
+        if on_or_after.empty or before.empty:
+            return None
+        if before_open:
+            prev, post = before.iloc[-1], on_or_after.iloc[0]
+        else:
+            if len(on_or_after) < 2:
+                return None
+            prev, post = on_or_after.iloc[0], on_or_after.iloc[1]
+        return round((float(post) / float(prev) - 1) * 100, 2)
+
+    @staticmethod
+    def rating_changes(recs: Optional[pd.DataFrame], actions: Optional[pd.DataFrame],
+                       today: Optional[pd.Timestamp] = None, days: int = 30) -> Optional[Dict]:
+        """Rating mix now vs three months ago, and each firm's rating or
+        target change in the last `days` days."""
+        out: Dict = {}
+        cols = ["strongBuy", "buy", "hold", "sell", "strongSell"]
+        if recs is not None and not recs.empty and "period" in recs.columns:
+            by = recs.set_index("period")
+            def mix(period):
+                if period not in by.index:
+                    return None
+                row = {c: int(by.loc[period, c]) for c in cols if c in by.columns}
+                total = sum(row.values())
+                row["buy_share_pct"] = round((row.get("strongBuy", 0) + row.get("buy", 0)) / total * 100, 1) if total else None
+                return row
+            out["rating_mix"] = {"now": mix("0m"), "three_months_ago": mix("-3m")}
+
+        if actions is not None and not actions.empty:
+            today = today if today is not None else pd.Timestamp.now()
+            if today.tzinfo is not None:
+                today = today.tz_localize(None)
+            idx = pd.DatetimeIndex(actions.index)
+            if idx.tz is not None:
+                idx = idx.tz_localize(None)
+            recent = actions[idx >= today - pd.Timedelta(days=days)]
+            items, target_moves = [], []
+            for ts, r in recent.sort_index(ascending=False).iterrows():
+                cur, prior = r.get("currentPriceTarget"), r.get("priorPriceTarget")
+                item = {
+                    "date": pd.Timestamp(ts).strftime("%Y-%m-%d"),
+                    "firm": r.get("Firm"),
+                    "action": r.get("Action"),
+                    "from_grade": r.get("FromGrade") or None,
+                    "to_grade": r.get("ToGrade"),
+                    "target_from": float(prior) if pd.notna(prior) and prior else None,
+                    "target_to": float(cur) if pd.notna(cur) and cur else None,
+                }
+                if item["target_from"] and item["target_to"]:
+                    target_moves.append(item["target_to"] / item["target_from"] - 1)
+                items.append(item)
+            out["recent_actions"] = {
+                "days": days,
+                "count": len(items),
+                "upgrades": sum(1 for i in items if i["action"] == "up"),
+                "downgrades": sum(1 for i in items if i["action"] == "down"),
+                "initiations": sum(1 for i in items if i["action"] == "init"),
+                "target_raises": sum(1 for m in target_moves if m > 0),
+                "target_cuts": sum(1 for m in target_moves if m < 0),
+                "median_target_change_pct": round(float(np.median(target_moves)) * 100, 1) if target_moves else None,
+                "items": items,
+            }
         return out or None
 
     # ── Analyst data ──────────────────────────────────────────
@@ -302,6 +397,13 @@ class FundamentalAnalyzer:
 
         if target_mean and current and current > 0:
             result["upside_pct"] = round((target_mean / current - 1) * 100, 1)
+
+        try:
+            changes = self.rating_changes(ticker.recommendations, ticker.upgrades_downgrades)
+        except Exception:
+            changes = None
+        if changes:
+            result.update(changes)
 
         return result
 

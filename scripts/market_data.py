@@ -38,13 +38,14 @@ except ImportError:
 # Local import: market registry for symbol → market resolution
 sys.path.insert(0, str(Path(__file__).parent))
 from market_registry import resolve as resolve_market  # noqa: E402
+from paths import CACHE_DIR as PROJECT_CACHE_DIR, project_path  # noqa: E402
 
 
 class MarketDataFetcher:
     """Fetches real-time market data with caching"""
 
     SCHEMA_VERSION = "1.0"
-    CACHE_DIR = "data/cache"
+    CACHE_DIR = str(PROJECT_CACHE_DIR)
     CACHE_TTL_SECONDS = 300  # 5 minutes
 
     # Explicit FX pair mappings (kept for legacy callers). Any pair not
@@ -83,7 +84,7 @@ class MarketDataFetcher:
         Args:
             cache_dir: Directory for cached data
         """
-        self.cache_dir = Path(cache_dir)
+        self.cache_dir = project_path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
     
     def _get_cache_file(self, symbol: str) -> Path:
