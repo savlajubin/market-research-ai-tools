@@ -22,6 +22,7 @@ import argparse
 import json
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional
 
 try:
@@ -31,6 +32,9 @@ try:
 except ImportError:
     print("Error: yfinance required. pip install yfinance pandas numpy", file=sys.stderr)
     sys.exit(1)
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 class FundamentalAnalyzer:
@@ -320,6 +324,45 @@ class FundamentalAnalyzer:
         return round((float(post) / float(prev) - 1) * 100, 2)
 
     @staticmethod
+    def merge_action_cache(symbol: str, actions: Optional[pd.DataFrame],
+                           cache_dir: Optional[Path] = None) -> Optional[pd.DataFrame]:
+        """Union this response with every analyst action seen before.
+
+        Yahoo serves this table from inconsistent backends: one call ran to
+        11 Dec, the next stopped at 26 Oct. Keeping what was already seen
+        stops a patchy response from erasing recent actions."""
+        from paths import CACHE_DIR
+        path = (cache_dir or CACHE_DIR) / f"analyst_actions_{symbol}.json"
+        def flat(df):
+            df = df.copy()
+            idx = pd.DatetimeIndex(df.index)
+            df.index = idx.tz_localize(None) if idx.tz is not None else idx
+            df.index.name = "GradeDate"
+            return df.reset_index()
+
+        frames = []
+        if actions is not None and not actions.empty:
+            frames.append(flat(actions))
+        if path.exists():
+            try:
+                cached = pd.read_json(path, orient="split")
+                cached["GradeDate"] = pd.to_datetime(cached["GradeDate"])
+                frames.append(cached)
+            except (ValueError, KeyError):
+                pass
+        if not frames:
+            return actions
+        merged = (pd.concat(frames, ignore_index=True)
+                  .drop_duplicates(subset=["GradeDate", "Firm"])
+                  .sort_values("GradeDate", ascending=False))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            merged.to_json(path, orient="split", date_format="iso", index=False)
+        except OSError:
+            pass
+        return merged.set_index("GradeDate")
+
+    @staticmethod
     def rating_changes(recs: Optional[pd.DataFrame], actions: Optional[pd.DataFrame],
                        today: Optional[pd.Timestamp] = None, days: int = 30) -> Optional[Dict]:
         """Rating mix now vs three months ago, and each firm's rating or
@@ -399,7 +442,8 @@ class FundamentalAnalyzer:
             result["upside_pct"] = round((target_mean / current - 1) * 100, 1)
 
         try:
-            changes = self.rating_changes(ticker.recommendations, ticker.upgrades_downgrades)
+            actions = self.merge_action_cache(ticker.ticker, ticker.upgrades_downgrades)
+            changes = self.rating_changes(ticker.recommendations, actions)
         except Exception:
             changes = None
         if changes:

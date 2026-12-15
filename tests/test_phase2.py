@@ -85,3 +85,16 @@ def test_peer_compare_ratio_vs_points():
     assert c["forward_pe"]["rank_high_to_low"] == 1 and c["forward_pe"]["of"] == 3
     assert c["fcf_yield_pct"]["vs_median_pp"] == -1.0 and c["fcf_yield_pct"]["of"] == 2
     assert c["change_1y_pct"]["vs_median_pp"] == 15.0
+
+
+def test_analyst_action_cache_survives_a_patchy_response(tmp_path):
+    full = pd.DataFrame({"Firm": ["Morgan Stanley", "Wedbush", "Baird"], "ToGrade": ["EW", "Outperform", "Buy"],
+                         "FromGrade": ["EW", "", "Buy"], "Action": ["main", "init", "main"],
+                         "currentPriceTarget": [236.0, 266.0, 250.0], "priorPriceTarget": [195.0, 0.0, 245.0]},
+                        index=pd.DatetimeIndex(pd.to_datetime(["2026-12-11 14:41", "2026-11-25 16:01",
+                                                               "2026-10-21 09:23"]), name="GradeDate"))
+    FundamentalAnalyzer.merge_action_cache("T", full, tmp_path)
+    merged = FundamentalAnalyzer.merge_action_cache("T", full.iloc[[2]], tmp_path)
+    assert list(merged["Firm"]) == ["Morgan Stanley", "Wedbush", "Baird"]
+    out = FundamentalAnalyzer.rating_changes(None, merged, today=pd.Timestamp("2026-12-15"))
+    assert out["recent_actions"]["count"] == 2

@@ -40,5 +40,6 @@ htmlcov/
 config/*.bak
 data/portfolio_state.json
 data/lots.json
+data/decisions.json
 data/portfolio_state.backup*.json
 research/
