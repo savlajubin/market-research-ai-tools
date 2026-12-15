@@ -289,8 +289,11 @@ def earnings_context(fund: Dict, spot: float, trigger: Optional[float], zone_low
     nxt, reaction = e.get("next") or {}, e.get("reaction") or {}
     if not nxt:
         return None
+    recent = e.get("recent_quarters") or []
     out = {**nxt, "beat_count": e.get("beat_count"), "quarters_counted": e.get("quarters_counted"),
-           "median_surprise_pct": e.get("median_surprise_pct")}
+           "median_surprise_pct": e.get("median_surprise_pct"),
+           "last_surprise_pct": recent[0].get("surprise_pct") if recent else None,
+           "last_report_date": recent[0].get("date") if recent else None}
     m = reaction.get("median_abs_move_pct")
     if m is not None:
         move = spot * m / 100
@@ -418,3 +421,69 @@ def state_block(fields: Dict) -> str:
         lines.append(f"{k}: {v}")
     lines.append("-->")
     return "\n".join(lines)
+
+
+# ── Thesis checks and decision log ───────────────────────────────
+
+_OPS = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
+        ">=": lambda a, b: a >= b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
+
+
+def resolve(doc: Dict, dotted: str):
+    cur = doc
+    for part in dotted.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def evaluate_thesis(thesis: Dict, engine_out: Dict) -> Dict:
+    """Check each kill criterion against the engine output. A criterion is
+    {id, text, path, op, value}; `path` is a dotted path into engine_out."""
+    out = {}
+    for symbol, t in (thesis or {}).items():
+        checks = []
+        for c in t.get("kill_criteria", []):
+            actual = resolve(engine_out, c["path"])
+            if actual is None:
+                status = "no data"
+            else:
+                try:
+                    status = "breached" if _OPS[c["op"]](actual, c["value"]) else "holds"
+                except TypeError:
+                    status = "no data"
+            checks.append({"id": c["id"], "text": c["text"], "actual": actual, "status": status})
+        out[symbol] = {"status": t.get("status", "draft"), "statement": t.get("statement"),
+                       "checks": checks, "breached": [c["id"] for c in checks if c["status"] == "breached"]}
+    return out
+
+
+def decisions_due(entries: List[Dict], today: date) -> List[Dict]:
+    return [e for e in entries if e.get("review_on") and e["review_on"] <= today.isoformat()
+            and not e.get("reviewed")]
+
+
+def plan_check(plan: Optional[Dict], positions: Dict) -> Dict:
+    """Actual weights against the investment plan in data/decisions.json.
+    Unset fields are reported as such rather than assumed."""
+    plan = plan or {}
+    rows = {r["symbol"]: r for r in positions.get("rows", [])}
+    out = {"set": {k: plan.get(k) is not None for k in
+                   ("targets_pct", "max_single_stock_pct", "espp_policy", "marginal_tax_rate")}}
+    targets = plan.get("targets_pct") or {}
+    if targets:
+        drift = []
+        for sym, target in targets.items():
+            actual = (rows.get(sym) or {}).get("weight_pct") or 0.0
+            drift.append({"symbol": sym, "target_pct": target, "actual_pct": actual,
+                          "drift_pp": _r(actual - target)})
+        out["drift"] = sorted(drift, key=lambda d: -abs(d["drift_pp"]))
+        out["untargeted"] = sorted(s for s in rows if s not in targets)
+    cap = plan.get("max_single_stock_pct")
+    if cap is not None:
+        out["over_single_stock_cap"] = [{"symbol": s, "weight_pct": r["weight_pct"], "cap_pct": cap}
+                                        for s, r in rows.items()
+                                        if not s.endswith(".AX") and (r.get("weight_pct") or 0) > cap]
+    return out

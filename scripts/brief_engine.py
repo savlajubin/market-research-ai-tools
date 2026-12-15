@@ -32,6 +32,7 @@ from paths import CACHE_DIR, DATA_DIR, ROOT  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 DECISIONS_FILE = DATA_DIR / "decisions.json"
+THESIS_FILE = DATA_DIR / "thesis.json"
 OUT_FILE = CACHE_DIR / "brief_engine_latest.json"
 DEFAULT_DECISIONS = {"home_currency": "AUD", "de_minimis_pct": 1.0, "mover_pct": 3.0,
                      "de_minimis_mover_pct": 5.0, "betashares_stale_days": 90,
@@ -256,6 +257,14 @@ def build(apply_ibkr: bool = False) -> Dict:
                     "multiple": bc._r(top["weight_pct"] / rec_pct, 1) if rec_pct else None,
                     "verified": top["sleeve"] == "interactive_brokers"}
 
+    for s, w in watches.items():
+        e = w.get("earnings") or {}
+        if e.get("date_us") and e.get("days_away") is not None and e["days_away"] <= 7:
+            from earnings_review import snapshot_path
+            if not snapshot_path(s, e["date_us"]).exists():
+                run.run(f"earnings_snapshot:{s}", ["earnings_review.py", "--symbol", s, "--snapshot"])
+            w["earnings"]["consensus_snapshot_saved"] = snapshot_path(s, e["date_us"]).exists()
+
     acn = watches.get("ACN")
     cont = bc.continuity(history, {
         "acn_spot": acn["spot"] if acn else None,
@@ -314,6 +323,26 @@ def build(apply_ibkr: bool = False) -> Dict:
         "data_failures": failed,
         "data_status": run.status,
     }
+    thesis = json.loads(THESIS_FILE.read_text()) if THESIS_FILE.exists() else {}
+    out["thesis"] = bc.evaluate_thesis(thesis, out)
+    for sym, t in out["thesis"].items():
+        if t["breached"]:
+            out["action_items"].append({"kind": "thesis_check", "symbol": sym, "detail": t["breached"],
+                                        "draft": t["status"].startswith("draft")})
+    try:
+        from decision_log import load as load_log
+        log = load_log()
+    except Exception:
+        log = []
+    out["decisions_due"] = bc.decisions_due(log, today)
+    out["plan"] = bc.plan_check(decisions.get("plan"), pos)
+    for s, w in watches.items():
+        last = (w.get("earnings") or {}).get("last_report_date")
+        if last and 0 <= (today - date.fromisoformat(last)).days <= 3:
+            out["action_items"].append({"kind": "results_review", "symbol": s, "detail":
+                                        f"results reported {last}; run the '{s} results review' task if it hasn't run"})
+    for d in out["decisions_due"]:
+        out["action_items"].append({"kind": "decision_review_due", "id": d["id"], "detail": d.get("rationale")})
     out["state_block"] = bc.state_block(state_fields(out))
     return out
 
@@ -362,6 +391,7 @@ def state_fields(o: Dict) -> Dict:
         "fx_aud_usd": o["fx"]["aud_usd"],
         "betashares_last_updated": (o["trust"]["betashares"] or {}).get("oldest_update"),
         "ibkr_in_sync": o["trust"]["ibkr"].get("in_sync"),
+        "acn_thesis_breaches": ",".join((o.get("thesis") or {}).get("ACN", {}).get("breached", [])) or "none",
     }
 
 
