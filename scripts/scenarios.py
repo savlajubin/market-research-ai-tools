@@ -16,7 +16,7 @@ the worst case and the break-even price for holding.
 The arithmetic lives here so the analyst never does it by hand.
 
 Usage:
-    python3 scripts/scenarios.py --symbol ACN --scenarios scenarios.json [--marginal-rate 0.39]
+    python3 scripts/scenarios.py --symbol ACN --scenarios scenarios.json [--marginal-rate 0.47] [--lot-ids ID1,ID2]
 
 scenarios.json:
     {"date": "2027-05-03",
@@ -120,13 +120,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="After-tax scenario comparison")
     ap.add_argument("--symbol", required=True)
     ap.add_argument("--scenarios", required=True, help="JSON file (see module docstring)")
-    ap.add_argument("--marginal-rate", type=float, help="e.g. 0.39 for 37%% + 2%% Medicare; omit for pre-tax only")
+    ap.add_argument("--marginal-rate", type=float, help="e.g. 0.47 for 45%% + 2%% Medicare; omit for pre-tax only")
     ap.add_argument("--spot", type=float)
     ap.add_argument("--fx", type=float, help="Lot currency per A$1 now")
+    ap.add_argument("--lot-ids", help="Comma-separated lot IDs to include (default: all lots for the symbol)")
     args = ap.parse_args()
 
     cfg = json.loads(Path(args.scenarios).read_text())
     lot_list = [l for l in L.load_lots()["lots"] if l["symbol"] == args.symbol]
+    if args.lot_ids:
+        wanted = {x.strip() for x in args.lot_ids.split(",")}
+        lot_list = [l for l in lot_list if l["id"] in wanted]
     if not lot_list:
         print(json.dumps({"error": f"no lots for {args.symbol}"}))
         return 2

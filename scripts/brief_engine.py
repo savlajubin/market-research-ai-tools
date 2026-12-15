@@ -336,6 +336,28 @@ def build(apply_ibkr: bool = False) -> Dict:
         log = []
     out["decisions_due"] = bc.decisions_due(log, today)
     out["plan"] = bc.plan_check(decisions.get("plan"), pos)
+    out["plan"]["espp_policy"] = (decisions.get("plan") or {}).get("espp_policy")
+    out["plan"]["marginal_tax_rate"] = (decisions.get("plan") or {}).get("marginal_tax_rate")
+    out["lot_plan"] = {}
+    try:
+        import lots as L
+        all_lots = L.load_lots()["lots"]
+        for s, w in watches.items():
+            mine = [l for l in all_lots if l["symbol"] == s]
+            if not mine:
+                continue
+            fx_now = aud_usd if mine[0]["currency"] == "USD" else 1.0
+            sell = lambda l, w=w, fx_now=fx_now: {k: v for k, v in L.lot_outcome(l, w["spot"], fx_now, today).items()  # noqa: E731
+                                                  if k in ("capital_gain_aud", "taxable_gain_aud", "broker_profit",
+                                                           "discount_applies")}
+            rows = bc.lot_intents(mine, w["shares"], today, sell)
+            out["lot_plan"][s] = rows
+            for r in rows:
+                if r["status"] in ("due under your rule", "hold period reached"):
+                    out["action_items"].append({"kind": "lot_intent", "symbol": s, "lot": r["id"],
+                                                "detail": f"{r['status']}: {r['action']} ({r['quantity']:g} shares) — {r['why']}"})
+    except Exception as e:
+        out["lot_plan"] = {"error": str(e)}
     for s, w in watches.items():
         last = (w.get("earnings") or {}).get("last_report_date")
         if last and 0 <= (today - date.fromisoformat(last)).days <= 3:

@@ -86,3 +86,21 @@ def test_plan_check_reports_unset_and_drift():
     assert r["drift"][0] == {"symbol": "VGS.AX", "target_pct": 20.0, "actual_pct": 3.4, "drift_pp": -16.6}
     assert r["untargeted"] == ["XYZ"]
     assert r["over_single_stock_cap"][0]["symbol"] == "XYZ"
+
+
+def test_plan_check_explicit_no_cap_counts_as_set():
+    r = bc.plan_check({"max_single_stock_pct": "none"}, {"rows": [{"symbol": "XYZ", "weight_pct": 40.0}]})
+    assert r["set"]["max_single_stock_pct"] and "over_single_stock_cap" not in r
+
+
+def test_lot_intents_hold_and_sell_after_transfer():
+    lots = [{"id": "A", "quantity": 10, "acquired": "2026-06-01",
+             "intent": {"action": "hold", "until": "2027-06-02", "why": "CGT discount"}},
+            {"id": "B", "quantity": 5, "acquired": "2026-09-01",
+             "intent": {"action": "sell_after_transfer", "why": "take the discount"}}]
+    waiting = bc.lot_intents(lots, 10, date(2026, 12, 15))
+    assert waiting[0]["status"] == "holding" and waiting[0]["days_left"] == 169
+    assert waiting[1]["status"] == "waiting for the transfer to arrive"
+    arrived = bc.lot_intents(lots, 15, date(2027, 6, 2), lambda l: {"capital_gain_aud": 1.0})
+    assert arrived[0]["status"] == "hold period reached"
+    assert arrived[1]["status"] == "due under your rule" and arrived[1]["if_sold_today"] == {"capital_gain_aud": 1.0}

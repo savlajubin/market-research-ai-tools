@@ -482,8 +482,32 @@ def plan_check(plan: Optional[Dict], positions: Dict) -> Dict:
         out["drift"] = sorted(drift, key=lambda d: -abs(d["drift_pp"]))
         out["untargeted"] = sorted(s for s in rows if s not in targets)
     cap = plan.get("max_single_stock_pct")
-    if cap is not None:
+    if isinstance(cap, (int, float)):
         out["over_single_stock_cap"] = [{"symbol": s, "weight_pct": r["weight_pct"], "cap_pct": cap}
                                         for s, r in rows.items()
                                         if not s.endswith(".AX") and (r.get("weight_pct") or 0) > cap]
+    return out
+
+
+def lot_intents(lot_list: List[Dict], held_qty: float, today: date, outcome=None) -> List[Dict]:
+    """Where each lot stands against the intent the user set for it.
+    `outcome(lot)` optionally returns the lot's sale outcome at today's price."""
+    total = sum(l["quantity"] for l in lot_list)
+    arrived = held_qty is not None and held_qty >= total - 1e-6
+    out = []
+    for l in lot_list:
+        intent = l.get("intent") or {}
+        row = {"id": l["id"], "quantity": l["quantity"], "acquired": l["acquired"],
+               "action": intent.get("action"), "why": intent.get("why")}
+        if intent.get("action") == "hold" and intent.get("until"):
+            left = (date.fromisoformat(intent["until"]) - today).days
+            row.update({"until": intent["until"], "days_left": max(left, 0),
+                        "status": "hold period reached" if left <= 0 else "holding"})
+        elif intent.get("action") == "sell_after_transfer":
+            row["status"] = "due under your rule" if arrived else "waiting for the transfer to arrive"
+        else:
+            row["status"] = "no intent set"
+        if outcome:
+            row["if_sold_today"] = outcome(l)
+        out.append(row)
     return out
