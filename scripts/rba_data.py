@@ -21,8 +21,9 @@ RBA tables are published as CSVs with a fixed shape:
   Row 11+: Data rows in DD/MM/YYYY,value,value,... format
 
 Why this exists: FRED relays AU data with a ~1-month lag because it goes
-through OECD. RBA publishes raw — same-day for cash rate decisions,
-~1-week for monthly tables. For an AU-focused user that freshness matters.
+through OECD. RBA publishes raw: table A2 records each cash rate decision
+as announced, F1 carries the daily target, F2 daily bond yields, G1
+quarterly CPI.
 
 Usage:
     from rba_data import RBAFetcher
@@ -34,7 +35,7 @@ Usage:
 
 import csv
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -58,7 +59,8 @@ class RBAFetcher:
     # the CSV layout is uniform so a new table just needs the filename
     # and the series IDs you care about.
     TABLES = {
-        "f1.1": "f1.1-data.csv",   # Money market interest rates (cash rate target)
+        "f1":   "f1-data.csv",     # Interest rates and yields – money market (daily)
+        "f1.1": "f1.1-data.csv",   # Money market interest rates (monthly)
         "f2":   "f2-data.csv",     # Capital market yields (govt bonds)
         "g1":   "g1-data.csv",     # Consumer price inflation
         "a2":   "a2-data.csv",     # Monetary policy decisions (cash rate changes)
@@ -68,7 +70,13 @@ class RBAFetcher:
     # rename them. If RBA ever does, the failure surfaces as a missing-key
     # error rather than silently wrong data.
     SERIES = {
-        "cash_rate_target":       "FIRMMCRT",     # F1.1
+        # Official decisions (A2) — the rate as announced, with its
+        # effective date. F1.1's FIRMMCRT is a *monthly average*, which
+        # lagged the 4 Nov 2026 hike (showed 4.83% vs the 4.85% target).
+        "cash_rate_new_target":   "ARBAMPCNCRT",  # A2 — New Cash Rate Target
+        "cash_rate_change":       "ARBAMPCCCR",   # A2 — Change in Cash Rate Target
+        "cash_rate_target_daily": "FIRMMCRTD",    # F1 — Cash rate target, daily
+        "cash_rate_target":       "FIRMMCRT",     # F1.1 — monthly average (last resort)
         "interbank_overnight":    "FIRMMCRI",     # F1.1
         "govt_bond_2y":           "FCMYGBAG2D",   # F2
         "govt_bond_3y":           "FCMYGBAG3D",   # F2
@@ -122,6 +130,14 @@ class RBAFetcher:
             return text
         except Exception as e:
             print(f"  RBA fetch error ({table_key}): {e}", file=sys.stderr)
+            # Serve a stale cache rather than nothing — RBA tables change
+            # slowly, and an older value beats a silently missing one.
+            if cache_path.exists():
+                try:
+                    print(f"  RBA: using stale cache for {table_key}", file=sys.stderr)
+                    return cache_path.read_text(encoding="utf-8")
+                except OSError:
+                    pass
             return None
 
     # ── Parsing ───────────────────────────────────────────────
@@ -216,8 +232,66 @@ class RBAFetcher:
 
     # ── Public typed helpers ──────────────────────────────────
 
+    @staticmethod
+    def _decision_summary(targets: List[Dict], changes: List[Dict],
+                          today: Optional[datetime] = None) -> Optional[Dict]:
+        """Summarise A2 decisions: current target, last move, moves in the
+        last 12 months, and a trend from the direction of recent moves.
+        Both lists are newest-first; `changes` may be empty."""
+        if not targets:
+            return None
+        today = today or datetime.now()
+        latest = targets[0]
+        last_change = changes[0] if changes else None
+        cutoff = (today - timedelta(days=365)).strftime("%Y-%m-%d")
+        recent = [c for c in changes if c["date"] >= cutoff and c["value"] != 0]
+        net_12m = round(sum(c["value"] for c in recent), 2)
+        if recent and recent[0]["value"] > 0:
+            trend = "rising"
+        elif recent and recent[0]["value"] < 0:
+            trend = "declining"
+        else:
+            trend = "stable"
+        return {
+            "value": latest["value"],
+            "unit": "%",
+            "date": latest["date"],
+            "effective_since": latest["date"],
+            "last_change_pp": last_change["value"] if last_change else None,
+            "moves_last_12m": len(recent),
+            "net_change_12m_pp": net_12m,
+            "trend": trend,
+            "source": "RBA A2 (cash rate target, as announced)",
+        }
+
     def cash_rate_target(self) -> Optional[Dict]:
-        """Latest RBA cash rate target with trend over last 6 months."""
+        """Current RBA cash rate target from the official decisions table
+        (A2), falling back to the F1 daily series, then F1.1 (a monthly
+        average that lags decisions)."""
+        targets = self._series("a2", self.SERIES["cash_rate_new_target"])
+        changes = self._series("a2", self.SERIES["cash_rate_change"])
+        summary = self._decision_summary(targets, changes)
+        if summary:
+            daily = self._series("f1", self.SERIES["cash_rate_target_daily"])
+            if daily:
+                summary["as_of"] = daily[0]["date"]
+                if abs(daily[0]["value"] - summary["value"]) > 0.001:
+                    summary["warning"] = (
+                        f"F1 daily target {daily[0]['value']} differs from A2 "
+                        f"{summary['value']} — check for a decision not yet in A2"
+                    )
+            return summary
+
+        daily = self._series("f1", self.SERIES["cash_rate_target_daily"])
+        if daily:
+            return {
+                "value": daily[0]["value"],
+                "unit": "%",
+                "date": daily[0]["date"],
+                "trend": self.trend(daily, window=130),
+                "source": "RBA F1 (cash rate target, daily)",
+            }
+
         obs = self._series("f1.1", self.SERIES["cash_rate_target"])
         if not obs:
             return None
@@ -226,7 +300,7 @@ class RBAFetcher:
             "unit": "%",
             "date": obs[0]["date"],
             "trend": self.trend(obs),
-            "source": "RBA F1.1 (Cash Rate Target, monthly)",
+            "source": "RBA F1.1 (cash rate, monthly average — lags decisions)",
         }
 
     def govt_bond_yields(self) -> Dict[str, Dict]:

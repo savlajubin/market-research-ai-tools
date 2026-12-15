@@ -168,25 +168,29 @@ class MarketDataFetcher:
 
         try:
             ticker = yf.Ticker(yf_symbol)
-            info = ticker.info
-            hist = ticker.history(period="1d")
+            hist = ticker.history(period="5d", interval="1h")
+            if hist.empty:
+                hist = ticker.history(period="5d")
+            hist = hist.dropna(subset=["Close"])
 
             if hist.empty:
                 raise ValueError("No data available")
 
             current_rate = float(hist['Close'].iloc[-1])
+            as_of = hist.index[-1]
 
             if invert and current_rate > 0:
                 current_rate = 1.0 / current_rate
-            
+
             data = {
                 "schema_version": self.SCHEMA_VERSION,
                 "pair": pair,
                 "timestamp": datetime.now().isoformat(),
                 "rate": round(current_rate, 4),
-                "bid": round(current_rate * 0.9998, 4),  # Approximate spread
-                "ask": round(current_rate * 1.0002, 4),
-                "spread_pct": 0.04
+                # When the quote is from (FX trades 24h on weekdays; at a
+                # weekend this is Friday's close).
+                "as_of": as_of.isoformat(),
+                "source": f"yfinance {yf_symbol}",
             }
             
             # Write to cache
@@ -223,28 +227,24 @@ class MarketDataFetcher:
         
         try:
             ticker = yf.Ticker(symbol)
-            info = ticker.info
-            hist = ticker.history(period="5d")
-            
+            hist = ticker.history(period="5d").dropna(subset=["Close"])
+
             if hist.empty:
                 raise ValueError("No data available")
-            
-            # Get current price
+
+            # Latest bar. During a trading session this is the live,
+            # incomplete day; otherwise the last close.
             current_price = float(hist['Close'].iloc[-1])
-            volume = int(hist['Volume'].iloc[-1])
-            
-            # Calculate change
+            volume = int(hist['Volume'].iloc[-1]) if not hist['Volume'].isna().iloc[-1] else None
+            as_of_date = hist.index[-1].strftime("%Y-%m-%d")
+
+            # Change vs the previous session's close
             if len(hist) > 1:
                 prev_close = float(hist['Close'].iloc[-2])
+                prev_date = hist.index[-2].strftime("%Y-%m-%d")
                 change_pct = ((current_price - prev_close) / prev_close) * 100
             else:
-                change_pct = 0.0
-            
-            # Estimate bid/ask spread (typically 0.05% for liquid stocks)
-            spread_pct = 0.05
-            half_spread = current_price * (spread_pct / 100) / 2
-            bid = current_price - half_spread
-            ask = current_price + half_spread
+                prev_close, prev_date, change_pct = None, None, 0.0
             
             # Determine market via the central registry — supports US,
             # ASX (.AX), NSE (.NS) and BSE (.BO).
@@ -261,11 +261,12 @@ class MarketDataFetcher:
                 "symbol": symbol,
                 "timestamp": datetime.now().isoformat(),
                 "price": round(current_price, 2),
-                "volume": volume,
-                "bid": round(bid, 2),
-                "ask": round(ask, 2),
-                "spread_pct": round(spread_pct, 3),
+                "as_of_date": as_of_date,
+                "previous_close": round(prev_close, 2) if prev_close is not None else None,
+                "previous_close_date": prev_date,
                 "change_pct": round(change_pct, 2),
+                "volume": volume,
+                "currency": market_info.get("currency"),
                 "market": market
             }
             
@@ -282,11 +283,9 @@ class MarketDataFetcher:
                 "timestamp": datetime.now().isoformat(),
                 "error": str(e),
                 "price": None,
-                "volume": None,
-                "bid": None,
-                "ask": None,
-                "spread_pct": None,
+                "as_of_date": None,
                 "change_pct": None,
+                "volume": None,
                 "market": None
             }
 

@@ -26,6 +26,7 @@ from typing import Dict, List, Optional
 
 # Local import: market registry for broker-aware currency / display
 sys.path.insert(0, str(Path(__file__).parent))
+from paths import LOGS_DIR as LOGS_ROOT, project_path  # noqa: E402
 from market_registry import market_for_broker  # noqa: E402
 
 
@@ -55,7 +56,7 @@ def _broker_display(account: str) -> str:
 class TradeLogger:
     """Logs trades to monthly Markdown files"""
     
-    LOGS_DIR = "logs/trades"
+    LOGS_DIR = str(LOGS_ROOT / "trades")
     
     def __init__(self, logs_dir: str = LOGS_DIR):
         """
@@ -64,7 +65,7 @@ class TradeLogger:
         Args:
             logs_dir: Directory for trade logs
         """
-        self.logs_dir = Path(logs_dir)
+        self.logs_dir = project_path(logs_dir)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
     
     def _get_log_file(self, date: Optional[datetime] = None) -> Path:

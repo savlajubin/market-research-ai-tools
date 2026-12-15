@@ -8,3 +8,6 @@ yfinance>=0.2.28
 
 # Research vault frontmatter
 pyyaml>=6.0
+
+# Tests (offline): python3 -m pytest tests
+pytest>=7.0

@@ -51,7 +51,9 @@ def main() -> int:
     parser.add_argument("--zerodha-id", default=None, help="Zerodha account ID")
 
     args = parser.parse_args()
-    portfolio_file = Path("data/portfolio_state.json")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from paths import PORTFOLIO_FILE
+    portfolio_file = PORTFOLIO_FILE
 
     if portfolio_file.exists():
         with open(portfolio_file, "r") as f:

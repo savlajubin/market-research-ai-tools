@@ -372,3 +372,14 @@ pip install -r requirements.txt --upgrade
 ## License
 
 MIT License - See LICENSE file for details
+
+## Tests
+
+Offline tests cover the parsers and calculations the daily brief relies on
+(ABS/RBA data, the economic calendar, IBKR Flex reconciliation and its
+`--apply` guard, Betashares replay, dividend yield, earnings timing,
+cross-market correlations, key redaction). No network or API keys needed:
+
+```bash
+python3 -m pytest tests
+```

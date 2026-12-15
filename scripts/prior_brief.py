@@ -35,7 +35,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-RESEARCH_DIR = Path("research")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import ROOT, RESEARCH_DIR, project_path  # noqa: E402
+
 INDEX_FILE = RESEARCH_DIR / "index.json"
 HISTORY_FILE = RESEARCH_DIR / "brief_history.jsonl"
 STATE_RE = re.compile(r"<!--\s*BRIEF-STATE\s*\n(.*?)-->", re.DOTALL)
@@ -94,13 +96,13 @@ def load_entries(warnings: List[str]) -> List[Dict]:
         warnings.append("research/index.json not found; scanning files only")
 
     for path in RESEARCH_DIR.glob(f"*/{NAME_PREFIX}*.md"):
-        fp = str(path)
+        fp = str(path.relative_to(ROOT))  # same form as index.json entries
         if fp not in entries:
             entries[fp] = {"filepath": fp, "date": path.parent.name, "title": path.stem}
 
     out = []
     for fp, e in entries.items():
-        path = Path(fp)
+        path = project_path(fp)
         if not path.exists():
             warnings.append(f"indexed brief missing on disk: {fp}")
             continue
@@ -131,7 +133,7 @@ def read_briefs(n: int, state_only: bool) -> Dict:
 
     results = []
     for e in briefs[:n]:
-        text = Path(e["filepath"]).read_text(encoding="utf-8")
+        text = project_path(e["filepath"]).read_text(encoding="utf-8")
         state = parse_state(text)
         if not state:
             warnings.append(f"{e['date']}: no BRIEF-STATE block; read prose from filepath")
@@ -163,7 +165,7 @@ def archive(older_than: int, apply: bool) -> Dict:
 
     planned, refused = [], []
     for e in sorted(old, key=lambda x: x["date"]):
-        state = parse_state(Path(e["filepath"]).read_text(encoding="utf-8"))
+        state = parse_state(project_path(e["filepath"]).read_text(encoding="utf-8"))
         (planned if state else refused).append({**e, "state": state})
 
     out = {
@@ -183,9 +185,9 @@ def archive(older_than: int, apply: bool) -> Dict:
 
     removed = {p["filepath"] for p in planned}
     for fp in removed:
-        Path(fp).unlink()
+        project_path(fp).unlink()
         try:
-            Path(fp).parent.rmdir()  # only succeeds if the day folder is now empty
+            project_path(fp).parent.rmdir()  # only succeeds if the day folder is now empty
         except OSError:
             pass
 

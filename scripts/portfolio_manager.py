@@ -36,6 +36,7 @@ from typing import Dict
 
 # Local import: market registry for default account currency mapping
 sys.path.insert(0, str(Path(__file__).parent))
+from paths import PORTFOLIO_FILE, project_path  # noqa: E402
 from market_registry import market_for_broker  # noqa: E402
 
 
@@ -43,13 +44,13 @@ class PortfolioManager:
     """Portfolio state manager — per-account, per-currency."""
 
     SCHEMA_VERSION = "2.0"
-    DEFAULT_FILE = "data/portfolio_state.json"
+    DEFAULT_FILE = str(PORTFOLIO_FILE)
 
     # Default broker accounts seeded into a fresh portfolio. Ordered.
     _DEFAULT_BROKERS = ["betashares", "interactive_brokers", "zerodha"]
 
     def __init__(self, portfolio_file: str = DEFAULT_FILE):
-        self.portfolio_file = Path(portfolio_file)
+        self.portfolio_file = project_path(portfolio_file)
         self.portfolio_file.parent.mkdir(parents=True, exist_ok=True)
 
     # ── File IO ───────────────────────────────────────────────

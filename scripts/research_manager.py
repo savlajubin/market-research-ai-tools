@@ -34,6 +34,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import RESEARCH_DIR as _RESEARCH_DIR, ROOT, project_path  # noqa: E402
+
 try:
     import yaml
 except ImportError:
@@ -44,8 +47,7 @@ except ImportError:
 class ResearchManager:
     """Manages research vault operations"""
     
-    RESEARCH_DIR = "research"
-    INDEX_FILE = "research/index.json"
+    RESEARCH_DIR = str(_RESEARCH_DIR)
     
     def __init__(self, research_dir: str = RESEARCH_DIR):
         """
@@ -54,9 +56,9 @@ class ResearchManager:
         Args:
             research_dir: Directory for research files
         """
-        self.research_dir = Path(research_dir)
+        self.research_dir = project_path(research_dir)
         self.research_dir.mkdir(parents=True, exist_ok=True)
-        self.index_file = Path(self.INDEX_FILE)
+        self.index_file = self.research_dir / "index.json"
     
     def _load_index(self) -> Dict:
         """Load research index"""
@@ -70,18 +72,20 @@ class ResearchManager:
         try:
             with open(self.index_file, 'r') as f:
                 return json.load(f)
-        except:
-            return {
-                "schema_version": "1.0",
-                "last_updated": datetime.now().isoformat(),
-                "entries": []
-            }
+        except (OSError, json.JSONDecodeError) as e:
+            # Never silently start a fresh index: the next save would
+            # overwrite every existing entry.
+            print(f"Error: research index unreadable ({self.index_file}): {e}. "
+                  "Fix or restore it before writing.", file=sys.stderr)
+            sys.exit(4)
     
     def _save_index(self, index: Dict) -> None:
         """Save research index"""
         index['last_updated'] = datetime.now().isoformat()
-        with open(self.index_file, 'w') as f:
+        tmp = self.index_file.with_suffix(".json.tmp")
+        with open(tmp, 'w') as f:
             json.dump(index, f, indent=2)
+        os.replace(tmp, self.index_file)  # atomic: no half-written index
     
     def _parse_frontmatter(self, content: str) -> tuple:
         """
@@ -193,7 +197,7 @@ class ResearchManager:
         return {
             'id': entry_id,
             'title': title,
-            'filepath': str(filepath),
+            'filepath': str(filepath.relative_to(self.research_dir.parent)),
             'created': timestamp
         }
     
@@ -253,7 +257,7 @@ class ResearchManager:
         Returns:
             dict: Update metadata
         """
-        file_path = Path(filepath)
+        file_path = project_path(filepath)
         
         if not file_path.exists():
             print(f"Error: File not found: {filepath}", file=sys.stderr)

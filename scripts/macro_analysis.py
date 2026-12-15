@@ -135,13 +135,19 @@ class MacroAnalyzer:
         else:
             detail = f"Rate at {rate}%, trend: {trend}"
 
-        return {
+        out = {
             "stance": stance,
             "authority": authority,
             "rate": rate,
             "trend": trend,
             "detail": detail,
+            "as_of": rate_data.get("as_of") or rate_data.get("date"),
+            "source": rate_data.get("source"),
         }
+        for k in ("effective_since", "last_change_pp", "moves_last_12m", "net_change_12m_pp"):
+            if rate_data.get(k) is not None:
+                out[k] = rate_data[k]
+        return out
 
     # ── Inflation Assessment ──────────────────────────────────
 
@@ -202,27 +208,34 @@ class MacroAnalyzer:
         # agent can reason about underlying vs headline vs monthly. The
         # monthly indicator is volatile; the trimmed mean is what RBA
         # actually targets policy on.
+        if inf.get("date"):
+            result["as_of"] = inf.get("period") or inf.get("date")
+
+        # When RBA-specific measures are available, surface them so the
+        # agent can reason about underlying vs headline. The trimmed mean
+        # is what the RBA sets policy on; monthly prints are noisier.
         if region == "AU":
             extras = {}
-            tm = indicators.get("cpi_trimmed_mean", {}).get("value")
-            qh = indicators.get("cpi_quarterly", {}).get("value")
-            if tm is not None:
-                extras["trimmed_mean"] = tm
-            if qh is not None:
-                extras["quarterly_headline"] = qh
+            dates = {}
+            for key, label in (("cpi_trimmed_mean", "trimmed_mean"),
+                               ("cpi_trimmed_mean_quarterly", "trimmed_mean_quarterly"),
+                               ("cpi_quarterly", "quarterly_headline")):
+                m = indicators.get(key, {})
+                if m.get("value") is not None:
+                    extras[label] = m["value"]
+                    dates[label] = m.get("period") or m.get("date")
             if extras:
                 result["extra_measures"] = extras
+                result["extra_measure_dates"] = dates
                 src = (inf.get("source") or "")
                 if src.startswith("RBA"):
                     result["note"] = (
-                        f"Primary value is {src} (ABS Monthly CPI Indicator "
-                        "unavailable this run)."
+                        f"Primary value is {src} (ABS monthly CPI unavailable this run)."
                     )
                 else:
                     result["note"] = (
-                        "Primary value is ABS Monthly CPI Indicator (most current "
-                        "but volatile, ~50 items). RBA's policy view is anchored "
-                        "on the trimmed mean which is more stable."
+                        "Primary value is ABS monthly all-groups CPI. The RBA sets "
+                        "policy on the trimmed mean (extra_measures.trimmed_mean)."
                     )
 
         return result
@@ -293,14 +306,20 @@ class MacroAnalyzer:
                 else:
                     outlook = "recessionary"
 
-        return {
+        out = {
             "outlook": outlook,
             "gdp_trend": gdp_trend,
             "gdp_value": gdp_value,
             "gdp_unit": gdp_unit,
+            "gdp_as_of": gdp.get("period") or gdp.get("date"),
             "unemployment": unemp_val,
+            "unemployment_as_of": unemp.get("period") or unemp.get("date"),
+            "unemployment_trend": unemp.get("trend"),
             "labor_market": labor,
         }
+        if gdp.get("qoq_pct") is not None:
+            out["gdp_qoq_pct"] = gdp["qoq_pct"]
+        return out
 
     # ── Yield Curve Signal ────────────────────────────────────
 
@@ -581,11 +600,13 @@ class MacroAnalyzer:
                 "count": upcoming_events.get("count", 0),
                 "events": upcoming_events.get("events", [])[:15],
                 "status": upcoming_events.get("status", "unknown"),
-                "source": upcoming_events.get("source", ""),
+                "feed_covers_to": upcoming_events.get("feed_covers_to"),
+                "next_central_bank_decision": upcoming_events.get("next_central_bank_decision"),
+                "notes": upcoming_events.get("notes", []),
             },
-            "upcoming_earnings": {
-                "count": earnings_data.get("count", 0),
-                "notable": earnings_data.get("events", [])[:10],
+            "held_earnings": {
+                "symbols": earnings_data.get("symbols", []),
+                "events": earnings_data.get("events", []),
             },
             "raw_indicators": indicators,
         }

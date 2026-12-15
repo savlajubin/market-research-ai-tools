@@ -34,6 +34,7 @@ Exit codes: 0 ok, 1 error, 2 token expired/invalid (IBKR 1012) or not configured
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -48,13 +49,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from portfolio_manager import PortfolioManager  # noqa: E402
 
 BASE_URL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
-API_KEYS = Path("config/api_keys.json")
-CACHE_FILE = Path("data/cache/ibkr_flex_latest.xml")
+from paths import API_KEYS_FILE as API_KEYS, CACHE_DIR  # noqa: E402
+
+CACHE_FILE = CACHE_DIR / "ibkr_flex_latest.xml"
 ACCOUNT = "interactive_brokers"
 HEADERS = {"User-Agent": "investment-toolkit/ibkr_flex"}
 
 QTY_TOL = 1e-4
 CASH_TOL = 0.01
+
+_TOKEN_RE = re.compile(r"([?&](?:t|q|token)=)[^&\s'\"]+")
+
+
+def redact(msg) -> str:
+    """Remove the Flex token (and reference code) from error text —
+    requests embeds the full query string in its exception messages."""
+    return _TOKEN_RE.sub(lambda m: m.group(1) + "***", str(msg))
+
+
+def apply_guard(stmt: Dict, result: Dict, allow_removals: bool) -> Optional[str]:
+    """Reasons --apply must not write, or None if it is safe.
+
+    An empty statement (IBKR glitch, wrong query, LOT-only rows) would
+    otherwise replace every position — ACN included — with nothing. A
+    position disappearing is also refused unless explicitly allowed, so a
+    sale is confirmed by a person rather than inferred from one file."""
+    if not stmt["positions"] and result["missing_in_ibkr"]:
+        return ("statement has no positions but the state file has "
+                f"{len(result['missing_in_ibkr'])}; refusing to wipe them")
+    if result["missing_in_ibkr"] and not allow_removals:
+        syms = ", ".join(m["symbol"] for m in result["missing_in_ibkr"])
+        return (f"would remove {syms} (not in the IBKR statement); re-run with "
+                "--allow-removals if those positions really were sold or transferred out")
+    return None
 
 
 class TokenError(Exception):
@@ -252,6 +279,8 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="Write IBKR figures into the state file")
     parser.add_argument("--file", help="Use a saved Flex XML instead of calling IBKR")
     parser.add_argument("--write-account-id", action="store_true")
+    parser.add_argument("--allow-removals", action="store_true",
+                        help="Let --apply delete positions missing from the statement")
     parser.add_argument("--portfolio", default=PortfolioManager.DEFAULT_FILE)
     args = parser.parse_args()
 
@@ -268,14 +297,18 @@ def main() -> int:
         print(json.dumps({"error": str(e), "not_configured": False, "token_expired": True}, indent=2))
         return 2
     except (requests.RequestException, ET.ParseError, RuntimeError, OSError) as e:
-        print(json.dumps({"error": str(e)}, indent=2))
+        print(json.dumps({"error": redact(e)}, indent=2))
         return 1
 
     pm = PortfolioManager(args.portfolio)
     account = pm.read()["accounts"].get(ACCOUNT, {"positions": [], "cash": 0.0, "currency": "USD"})
     result = reconcile(stmt, account)
 
-    if args.apply and not result["in_sync"]:
+    blocked = apply_guard(stmt, result, args.allow_removals) if args.apply else None
+    if args.apply and blocked:
+        result["applied"] = False
+        result["apply_blocked"] = blocked
+    elif args.apply and not result["in_sync"]:
         result["applied"] = True
         result["backup"] = apply_fix(stmt, pm, args.write_account_id)
         result["after_apply"] = reconcile(stmt, pm.read()["accounts"][ACCOUNT])

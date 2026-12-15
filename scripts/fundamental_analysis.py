@@ -65,6 +65,7 @@ class FundamentalAnalyzer:
             "total_assets": info.get("totalAssets"),
             "nav": info.get("navPrice"),
             "yield": info.get("yield"),
+            "yield_pct": round(info["yield"] * 100, 2) if info.get("yield") else None,
             "ytd_return": info.get("ytdReturn"),
             "three_year_return": info.get("threeYearAverageReturn"),
             "five_year_return": info.get("fiveYearAverageReturn"),
@@ -134,11 +135,18 @@ class FundamentalAnalyzer:
             return None
 
         result = {
-            "yield": round(div_yield * 100, 2) if div_yield else None,
+            "yield": self._dividend_yield_pct(info),
+            "yield_unit": "% (annual rate ÷ price)",
             "annual_rate": div_rate,
             "payout_ratio": round(payout * 100, 1) if payout else None,
-            "ex_dividend_date": str(info.get("exDividendDate", "")) if info.get("exDividendDate") else None,
+            "ex_dividend_date": self._epoch_to_date(info.get("exDividendDate")),
         }
+        try:
+            cal = ticker.calendar
+            if isinstance(cal, dict) and cal.get("Dividend Date"):
+                result["last_or_next_payment_date"] = str(cal["Dividend Date"])
+        except Exception:
+            pass
 
         # Dividend sustainability
         if payout is not None:
@@ -155,7 +163,7 @@ class FundamentalAnalyzer:
         try:
             divs = ticker.dividends
             if divs is not None and len(divs) >= 2:
-                recent_years = divs.last("3Y")
+                recent_years = divs[divs.index >= divs.index[-1] - pd.DateOffset(years=3)]
                 if len(recent_years) >= 2:
                     annual_divs = recent_years.resample("YE").sum()
                     if len(annual_divs) >= 2 and annual_divs.iloc[-2] > 0:
@@ -165,6 +173,110 @@ class FundamentalAnalyzer:
             pass
 
         return result
+
+    @staticmethod
+    def _epoch_to_date(value) -> Optional[str]:
+        """yfinance returns some dates as epoch seconds; give ISO dates."""
+        if value in (None, ""):
+            return None
+        try:
+            return datetime.utcfromtimestamp(int(value)).strftime("%Y-%m-%d")
+        except (TypeError, ValueError, OverflowError):
+            return str(value)
+
+    @staticmethod
+    def _dividend_yield_pct(info: Dict) -> Optional[float]:
+        """Dividend yield in percent (2.86 means 2.86%).
+
+        yfinance changed `dividendYield` from a fraction to a percent, which
+        made the old `× 100` report 286%. Compute it from the annual rate
+        and price instead, so it is right whichever convention applies."""
+        rate = info.get("dividendRate")
+        price = info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose")
+        if rate and price:
+            return round(rate / price * 100, 2)
+        trailing = info.get("trailingAnnualDividendYield")  # still a fraction
+        if trailing:
+            return round(trailing * 100, 2)
+        return None
+
+    # ── Earnings: next date and recent track record ───────────
+
+    @staticmethod
+    def _earnings_timing(ts) -> str:
+        hour = ts.hour
+        if hour < 9 or (hour == 9 and ts.minute < 30):
+            return "before US market open"
+        if hour >= 16:
+            return "after US market close"
+        return "during US market hours"
+
+    def _earnings(self, ticker: yf.Ticker) -> Optional[Dict]:
+        """Next earnings date (with time zone and Sydney time) and the last
+        8 reported quarters' estimate vs actual.
+
+        Uses get_earnings_dates (timestamped, US Eastern). `ticker.calendar`
+        gives a bare date that can be a day off in Australian terms — ACN's
+        17 Dec 08:00 ET report appeared there as 18 Dec."""
+        out: Dict = {}
+        try:
+            ed = ticker.get_earnings_dates(limit=12)
+        except Exception:
+            ed = None
+        if ed is not None and not ed.empty:
+            now = pd.Timestamp.now(tz=ed.index.tz)
+            future = ed[ed.index > now - pd.Timedelta(hours=12)].sort_index()
+            if not future.empty:
+                ts = future.index[0]
+                row = future.iloc[0]
+                est = row.get("EPS Estimate")
+                try:
+                    sydney = ts.tz_convert("Australia/Sydney")
+                    sydney_str = sydney.strftime("%a %d %b %Y %H:%M %Z")
+                except Exception:
+                    sydney_str = None
+                out["next"] = {
+                    "date_us": ts.strftime("%Y-%m-%d"),
+                    "time_us": ts.strftime("%H:%M %Z"),
+                    "weekday_us": ts.strftime("%A"),
+                    "timing": self._earnings_timing(ts),
+                    "datetime_sydney": sydney_str,
+                    "days_away": max(0, (ts.normalize() - now.normalize()).days),
+                    "eps_estimate": round(float(est), 2) if pd.notna(est) else None,
+                    "source": "yfinance get_earnings_dates",
+                }
+            past = ed[ed["Reported EPS"].notna()].sort_index(ascending=False).head(8)
+            quarters = []
+            for ts, r in past.iterrows():
+                quarters.append({
+                    "date": ts.strftime("%Y-%m-%d"),
+                    "eps_estimate": round(float(r["EPS Estimate"]), 2) if pd.notna(r["EPS Estimate"]) else None,
+                    "eps_actual": round(float(r["Reported EPS"]), 2),
+                    "surprise_pct": round(float(r["Surprise(%)"]), 2) if pd.notna(r.get("Surprise(%)")) else None,
+                })
+            if quarters:
+                surprises = [q["surprise_pct"] for q in quarters if q["surprise_pct"] is not None]
+                out["recent_quarters"] = quarters
+                out["beat_count"] = sum(1 for x in surprises if x > 0)
+                out["quarters_counted"] = len(surprises)
+                out["median_surprise_pct"] = round(float(np.median(surprises)), 2) if surprises else None
+
+        try:
+            cal = ticker.calendar
+        except Exception:
+            cal = None
+        if isinstance(cal, dict):
+            nxt = out.setdefault("next", {"source": "yfinance calendar (date only)"})
+            if "date_us" not in nxt and cal.get("Earnings Date"):
+                d = cal["Earnings Date"]
+                d = d[0] if isinstance(d, (list, tuple)) and d else d
+                nxt["date_us"] = str(d)
+            for k_src, k_out in (("Earnings Average", "eps_estimate"), ("Earnings Low", "eps_low"),
+                                 ("Earnings High", "eps_high"), ("Revenue Average", "revenue_estimate")):
+                v = cal.get(k_src)
+                if v is not None and nxt.get(k_out) is None:
+                    nxt[k_out] = round(float(v), 2) if k_out.startswith("eps") else v
+        return out or None
 
     # ── Analyst data ──────────────────────────────────────────
 
@@ -577,16 +689,10 @@ class FundamentalAnalyzer:
                 if long_term:
                     result["long_term"] = long_term
 
-                # Earnings date
-                try:
-                    cal = ticker.calendar
-                    if cal is not None and not (hasattr(cal, 'empty') and cal.empty):
-                        if isinstance(cal, dict):
-                            result["next_earnings"] = {
-                                k: str(v) for k, v in cal.items() if v is not None
-                            }
-                except Exception:
-                    pass
+                # Earnings: next date (time-zone aware) + track record
+                earnings = self._earnings(ticker)
+                if earnings:
+                    result["earnings"] = earnings
 
             return result
 

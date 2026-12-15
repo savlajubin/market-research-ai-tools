@@ -231,8 +231,25 @@ class RiskAssessor:
 
     # ── Correlation Matrix ────────────────────────────────────
 
-    def calculate_correlations(self, symbols: List[str], period: str = "1y") -> Dict:
-        """Calculate correlation matrix for a list of symbols"""
+    @staticmethod
+    def weekly_returns(price_data: Dict[str, pd.Series]) -> pd.DataFrame:
+        """Week-ending-Friday returns for each series.
+
+        Daily returns can't be compared across exchanges: the ASX closes
+        before New York opens, so "the same day" is two different news
+        days and ACN vs an ASX ETF showed ~0 correlation purely from the
+        time-zone offset. Weekly bars absorb that offset."""
+        weekly = {}
+        for sym, series in price_data.items():
+            s = series.copy()
+            if getattr(s.index, "tz", None) is not None:
+                s.index = s.index.tz_localize(None)
+            weekly[sym] = s.resample("W-FRI").last()
+        return pd.DataFrame(weekly).pct_change().dropna(how="any")
+
+    def calculate_correlations(self, symbols: List[str], period: str = "2y") -> Dict:
+        """Correlation matrix for a list of symbols, from weekly returns
+        (see weekly_returns for why not daily)."""
         print(f"  Fetching price data for {len(symbols)} symbols...", file=sys.stderr)
 
         price_data = {}
@@ -248,8 +265,7 @@ class RiskAssessor:
         if len(price_data) < 2:
             return {"error": "Need at least 2 symbols with data"}
 
-        # Build returns DataFrame
-        returns_df = pd.DataFrame(price_data).pct_change().dropna()
+        returns_df = self.weekly_returns(price_data)
 
         if returns_df.empty:
             return {"error": "No overlapping data for correlation"}
@@ -277,18 +293,23 @@ class RiskAssessor:
         lowest = pairs[0] if pairs else None
         highest = pairs[-1] if pairs else None
 
-        # Diversification ratio
-        individual_vols = returns_df.std() * np.sqrt(252)
-        weights = np.ones(len(symbols)) / len(symbols)  # equal weight
-        weighted_vol_sum = float(np.dot(weights, individual_vols.values[:len(weights)]))
-        portfolio_vol = float(np.sqrt(np.dot(weights, np.dot(returns_df.cov().values[:len(weights), :len(weights)] * 252, weights))))
+        # Diversification ratio (equal weights over the symbols that
+        # actually returned data — some may have been skipped above)
+        n = returns_df.shape[1]
+        individual_vols = returns_df.std() * np.sqrt(52)
+        weights = np.ones(n) / n
+        weighted_vol_sum = float(np.dot(weights, individual_vols.values))
+        portfolio_vol = float(np.sqrt(weights @ (returns_df.cov().values * 52) @ weights))
         div_ratio = weighted_vol_sum / portfolio_vol if portfolio_vol > 0 else 1.0
 
         return {
             "schema_version": self.SCHEMA_VERSION,
             "timestamp": datetime.now().isoformat(),
             "symbols": list(price_data.keys()),
+            "skipped": [s for s in symbols if s not in price_data],
             "period": period,
+            "frequency": "weekly returns (W-FRI)",
+            "observations": int(returns_df.shape[0]),
             "correlation_matrix": corr_dict,
             "highlights": {
                 "most_correlated": {"pair": f"{highest[0]}/{highest[1]}", "correlation": round(highest[2], 3)} if highest else None,
@@ -311,13 +332,40 @@ class RiskAssessor:
         if not portfolio:
             return {"error": "Cannot read data/portfolio_state.json"}
 
-        # Collect all positions
+        # Collect positions and value them live, in AUD. The state file's
+        # market_value is stale and in each account's own currency, so
+        # summing it mixed AUD with USD.
+        fx_cache: Dict[str, Optional[float]] = {"AUD": 1.0}
+
+        def aud_per(ccy: str) -> Optional[float]:
+            if ccy not in fx_cache:
+                try:
+                    h = yf.Ticker(f"AUD{ccy}=X").history(period="5d")["Close"].dropna()
+                    fx_cache[ccy] = 1.0 / float(h.iloc[-1]) if not h.empty else None
+                except Exception:
+                    fx_cache[ccy] = None
+            return fx_cache[ccy]
+
         all_positions = []
+        unpriced = []
         for account_name, account in portfolio.get("accounts", {}).items():
+            ccy = account.get("currency", "AUD")
             for pos in account.get("positions", []):
+                qty = pos.get("quantity") or 0
+                if qty <= 0:
+                    continue
+                try:
+                    h = yf.Ticker(pos["symbol"]).history(period="5d")["Close"].dropna()
+                    price = float(h.iloc[-1]) if not h.empty else None
+                except Exception:
+                    price = None
+                rate = aud_per(ccy)
+                if price is None or rate is None:
+                    unpriced.append(pos["symbol"])
+                    continue
                 all_positions.append({
                     "symbol": pos["symbol"],
-                    "market_value": pos.get("market_value", 0),
+                    "market_value": round(qty * price * rate, 2),
                     "account": account_name,
                 })
 
@@ -325,7 +373,8 @@ class RiskAssessor:
             return {
                 "schema_version": self.SCHEMA_VERSION,
                 "timestamp": datetime.now().isoformat(),
-                "message": "No positions in portfolio — 100% cash",
+                "message": "No priced positions in portfolio",
+                "unpriced": unpriced,
                 "positions": [],
             }
 
@@ -334,10 +383,11 @@ class RiskAssessor:
 
         # Concentration check
         concentrations = []
-        for p in all_positions:
+        for p in sorted(all_positions, key=lambda x: -x["market_value"]):
             pct = (p["market_value"] / total_value * 100) if total_value > 0 else 0
             concentrations.append({
                 "symbol": p["symbol"],
+                "value_aud": p["market_value"],
                 "allocation_pct": round(pct, 1),
                 "account": p["account"],
             })
@@ -362,7 +412,8 @@ class RiskAssessor:
             "schema_version": self.SCHEMA_VERSION,
             "timestamp": datetime.now().isoformat(),
             "positions_count": len(all_positions),
-            "total_equity_value": total_value,
+            "total_equity_value_aud": round(total_value, 2),
+            "unpriced": unpriced,
             "concentration": concentrations,
             "position_risks": position_risks,
             "correlation": corr_data,

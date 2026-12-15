@@ -31,6 +31,7 @@ from typing import Dict, List, Optional
 # Local import: market registry for symbol → market resolution
 sys.path.insert(0, str(Path(__file__).parent))
 from market_registry import resolve as resolve_market, strip_suffix  # noqa: E402
+from redact import redact  # noqa: E402
 
 
 class NewsFetcher:
@@ -123,7 +124,7 @@ class NewsFetcher:
             return articles
 
         except Exception as e:
-            print(f"  NewsAPI error: {e}", file=sys.stderr)
+            print(f"  NewsAPI error: {redact(e)}", file=sys.stderr)
             return []
 
     # ── Finnhub News ──────────────────────────────────────────
@@ -157,7 +158,7 @@ class NewsFetcher:
             return articles
 
         except Exception as e:
-            print(f"  Finnhub market news error: {e}", file=sys.stderr)
+            print(f"  Finnhub market news error: {redact(e)}", file=sys.stderr)
             return []
 
     def _fetch_finnhub_company_news(self, symbol: str, days: int = 7) -> List[Dict]:
@@ -206,7 +207,7 @@ class NewsFetcher:
             return articles
 
         except Exception as e:
-            print(f"  Finnhub company news error: {e}", file=sys.stderr)
+            print(f"  Finnhub company news error: {redact(e)}", file=sys.stderr)
             return []
 
     # ── Sentiment Scoring ─────────────────────────────────────
