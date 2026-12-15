@@ -227,6 +227,22 @@ def at_price(level: float, spot: float, shares: float, avg_cost: float, aud_per_
             "reached": spot >= level, "profit_usd": _r(profit), "profit_aud": _r(profit * aud_per_usd)}
 
 
+def trigger_scope(trigger: Dict, lot_list: List[Dict], held_shares: float, today: date) -> Dict:
+    """Which held shares a sell trigger covers today. `excludes_lots` maps a
+    lot id to the date until which the trigger does not apply to it."""
+    excluded = []
+    for lot_id, until in (trigger.get("excludes_lots") or {}).items():
+        lot = next((l for l in lot_list if l["id"] == lot_id), None)
+        if lot and today.isoformat() < until:
+            excluded.append({"lot": lot_id, "quantity": lot["quantity"], "until": until})
+    ids = {e["lot"] for e in excluded}
+    others = [l for l in lot_list if l["id"] not in ids]
+    qty = sum(l["quantity"] for l in others)
+    return {"in_scope_shares": max(0.0, held_shares - sum(e["quantity"] for e in excluded)),
+            "excluded": excluded,
+            "in_scope_avg_cost": _r(sum(l["quantity"] * l["purchase_price"] for l in others) / qty, 4) if qty else None}
+
+
 def hold_test(spot: float, earnings_date: Optional[str], horizon: str, mean: Optional[float],
               daily: Dict, weekly: Dict, recommend_action: Optional[str]) -> Dict:
     sma200 = (daily or {}).get("indicators", {}).get("sma_200")

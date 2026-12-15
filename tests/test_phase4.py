@@ -104,3 +104,16 @@ def test_lot_intents_hold_and_sell_after_transfer():
     arrived = bc.lot_intents(lots, 15, date(2027, 6, 2), lambda l: {"capital_gain_aud": 1.0})
     assert arrived[0]["status"] == "hold period reached"
     assert arrived[1]["status"] == "due under your rule" and arrived[1]["if_sold_today"] == {"capital_gain_aud": 1.0}
+
+
+def test_trigger_scope_excludes_held_lot_until_its_date():
+    lots = [{"id": "A", "quantity": 10, "purchase_price": 100.0},
+            {"id": "B", "quantity": 5, "purchase_price": 150.0}]
+    trig = {"price": 200.0, "excludes_lots": {"A": "2027-06-02"}}
+    before = bc.trigger_scope(trig, lots, 10, date(2026, 12, 15))
+    assert before["in_scope_shares"] == 0 and before["excluded"][0]["lot"] == "A"
+    assert before["in_scope_avg_cost"] == 150.0
+    both = bc.trigger_scope(trig, lots, 15, date(2026, 12, 15))
+    assert both["in_scope_shares"] == 5
+    after = bc.trigger_scope(trig, lots, 15, date(2027, 6, 2))
+    assert after["in_scope_shares"] == 15 and after["excluded"] == []

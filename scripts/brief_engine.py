@@ -99,6 +99,27 @@ def macro_digest(m: Optional[Dict]) -> Optional[Dict]:
                                                                (m.get("sector_performance") or {}).items()}}
 
 
+def trigger_block(trig_cfg: Optional[Dict], symbol: str, spot: float, shares: float, avg_cost: float,
+                  aud_per_usd: float, today: date) -> Optional[Dict]:
+    if not trig_cfg or trig_cfg.get("price") is None:
+        return None
+    price = trig_cfg["price"]
+    out = {**trig_cfg, **bc.at_price(price, spot, shares, avg_cost, aud_per_usd)}
+    if trig_cfg.get("excludes_lots"):
+        try:
+            import lots
+            mine = [l for l in lots.load_lots()["lots"] if l["symbol"] == symbol]
+        except Exception:
+            mine = []
+        scope = bc.trigger_scope(trig_cfg, mine, shares, today)
+        out["scope"] = scope
+        cost = scope["in_scope_avg_cost"] or avg_cost
+        covered = bc.at_price(price, spot, scope["in_scope_shares"], cost, aud_per_usd)
+        out.update({"profit_usd": covered["profit_usd"], "profit_aud": covered["profit_aud"],
+                    "profit_basis": f"{scope['in_scope_shares']:g} shares the trigger covers today"})
+    return out
+
+
 def exit_watch(symbol: str, cfg: Dict, quote: Dict, position: Dict, data: Dict, aud_per_usd: float,
                fx_rate: float, prior_state: Optional[Dict], today: date, withholding: float) -> Dict:
     """Everything the brief says about one exit-watch holding."""
@@ -140,7 +161,7 @@ def exit_watch(symbol: str, cfg: Dict, quote: Dict, position: Dict, data: Dict, 
         "zone": {**zone, "position": bc.zone_position(spot, zone["low"], zone["high"]),
                  "at_low": money(zone["low"]) if zone["low"] else None,
                  "at_high": money(zone["high"]) if zone["high"] else None},
-        "trigger": {**cfg.get("trigger", {}), **money(trig)} if trig else None,
+        "trigger": trigger_block(cfg.get("trigger"), symbol, spot, shares, avg_cost, aud_per_usd, today),
         "watch": [{**w, **money(w["price"])} for w in cfg.get("watch", [])],
         "stop": cfg.get("stop"),
         "hold_test": hold,
